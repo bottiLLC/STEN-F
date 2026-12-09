@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 import io
 
@@ -21,6 +22,18 @@ from app.domain_contracts import (
     FinancialSection,
     FiscalYear,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _PdfPageContext:
+    """Immutable A4 page geometry and period metadata shared across PDF renderers."""
+
+    canvas: canvas.Canvas
+    width: float
+    height: float
+    margin_x: float
+    period_number: int
+    date_range: str
 
 
 def _register_reportlab_fonts() -> None:
@@ -40,46 +53,52 @@ def _register_reportlab_fonts() -> None:
 
 
 def _draw_pdf_header(
-    c: canvas.Canvas,
-    w: float,
-    h: float,
-    mx: float,
-    period_number: int,
+    ctx: _PdfPageContext,
     subtitle: str,
-    drange: str = "",
+    *,
+    include_date_range: bool = True,
 ) -> None:
     """Draw shared statutory header and divider line on an A4 PDF page."""
+    c = ctx.canvas
     c.setFont(settings.FONT_NAME, 16)
-    c.drawCentredString(w / 2, h - 25 * mm, f"第{period_number}期 決算報告書")
+    c.drawCentredString(
+        ctx.width / 2, ctx.height - 25 * mm, f"第{ctx.period_number}期 決算報告書"
+    )
     c.setFont(settings.FONT_NAME, 12)
-    c.drawCentredString(w / 2, h - 32 * mm, subtitle)
-    if drange:
+    c.drawCentredString(ctx.width / 2, ctx.height - 32 * mm, subtitle)
+    if include_date_range and ctx.date_range:
         c.setFont(settings.FONT_NAME, 9)
-        c.drawRightString(w - mx, h - 33 * mm, drange)
+        c.drawRightString(
+            ctx.width - ctx.margin_x, ctx.height - 33 * mm, ctx.date_range
+        )
     c.setLineWidth(0.5)
-    c.line(mx, h - 35 * mm, w - mx, h - 35 * mm)
+    c.line(
+        ctx.margin_x,
+        ctx.height - 35 * mm,
+        ctx.width - ctx.margin_x,
+        ctx.height - 35 * mm,
+    )
 
 
 def _draw_cover_page(
-    c: canvas.Canvas,
-    w: float,
-    h: float,
-    period_number: int,
-    drange: str,
+    ctx: _PdfPageContext,
     corp: Corporation,
 ) -> None:
     """Render report cover page with period range and corporate signatory."""
+    c = ctx.canvas
     c.setFont(settings.FONT_NAME, 24)
-    c.drawCentredString(w / 2, h - 90 * mm, f"第{period_number}期 決算報告書")
+    c.drawCentredString(
+        ctx.width / 2, ctx.height - 90 * mm, f"第{ctx.period_number}期 決算報告書"
+    )
     c.setFont(settings.FONT_NAME, 12)
-    c.drawCentredString(w / 2, h - 105 * mm, drange)
+    c.drawCentredString(ctx.width / 2, ctx.height - 105 * mm, ctx.date_range)
     c.setFont(settings.FONT_NAME, 16)
-    c.drawCentredString(w / 2, h - 150 * mm, corp.name)
+    c.drawCentredString(ctx.width / 2, ctx.height - 150 * mm, corp.name)
     if corp.representative_title and corp.representative_name:
         c.setFont(settings.FONT_NAME, 12)
         c.drawCentredString(
-            w / 2,
-            h - 160 * mm,
+            ctx.width / 2,
+            ctx.height - 160 * mm,
             f"{corp.representative_title}  {corp.representative_name}",
         )
     c.showPage()
@@ -115,17 +134,13 @@ def _draw_bs_section(
 
 
 def _draw_balance_sheet_page(
-    c: canvas.Canvas,
-    w: float,
-    h: float,
-    mx: float,
+    ctx: _PdfPageContext,
     rpt: FinancialReport,
-    period_number: int,
-    drange: str,
 ) -> None:
     """Render side-by-side Balance Sheet page with aligned liability-equity total."""
-    _draw_pdf_header(c, w, h, mx, period_number, "貸借対照表 (Balance Sheet)", drange)
-    y = h - 40 * mm
+    c = ctx.canvas
+    _draw_pdf_header(ctx, "貸借対照表 (Balance Sheet)")
+    y = ctx.height - 40 * mm
 
     yl = _draw_bs_section(
         c, rpt.current_assets, "流動資産合計", rpt.current_assets.total, y - 6 * mm
@@ -186,24 +201,20 @@ def _draw_balance_sheet_page(
 
 
 def _draw_profit_and_loss_pages(
-    c: canvas.Canvas,
-    w: float,
-    h: float,
-    mx: float,
+    ctx: _PdfPageContext,
     rpt: FinancialReport,
-    period_number: int,
-    drange: str,
 ) -> None:
     """Render vertical waterfall Profit and Loss pages with automatic page breaks."""
-    _draw_pdf_header(c, w, h, mx, period_number, "損益計算書 (Profit & Loss)", drange)
-    y, xl, xv = h - 32 * mm, 30 * mm, 170 * mm
+    c = ctx.canvas
+    _draw_pdf_header(ctx, "損益計算書 (Profit & Loss)")
+    y, xl, xv = ctx.height - 32 * mm, 30 * mm, 170 * mm
 
     def ensure_space(required_mm: float) -> None:
         nonlocal y
         if y - required_mm < 22 * mm:
             c.showPage()
-            _draw_pdf_header(c, w, h, mx, period_number, "損益計算書 (続)", drange)
-            y = h - 32 * mm
+            _draw_pdf_header(ctx, "損益計算書 (続)")
+            y = ctx.height - 32 * mm
 
     def draw_pl_sec(sec: FinancialSection) -> None:
         nonlocal y
@@ -265,16 +276,13 @@ def _draw_profit_and_loss_pages(
 
 
 def _draw_supporting_schedules_page(
-    c: canvas.Canvas,
-    w: float,
-    h: float,
-    mx: float,
+    ctx: _PdfPageContext,
     rpt: FinancialReport,
-    period_number: int,
 ) -> None:
     """Render supporting schedules for SG&A and Cost of Sales."""
-    _draw_pdf_header(c, w, h, mx, period_number, "附属明細書")
-    y = h - 40 * mm
+    c = ctx.canvas
+    _draw_pdf_header(ctx, "附属明細書", include_date_range=False)
+    y = ctx.height - 40 * mm
 
     for sec in (rpt.sga, rpt.cost_of_sales):
         c.setFont(settings.FONT_NAME, 11)
@@ -301,17 +309,15 @@ def _draw_supporting_schedules_page(
 
 
 def _draw_signature_page(
-    c: canvas.Canvas,
-    w: float,
-    mx: float,
-    h: float,
+    ctx: _PdfPageContext,
     corp: Corporation,
     rep_date: date,
     aud_date: date,
 ) -> None:
     """Render corporate report attestation and audit signature page."""
-    y = h - 40 * mm
-    c.line(mx, y, w - mx, y)
+    c = ctx.canvas
+    y = ctx.height - 40 * mm
+    c.line(ctx.margin_x, y, ctx.width - ctx.margin_x, y)
     c.setFont(settings.FONT_NAME, 11)
     c.drawString(30 * mm, y - 10 * mm, "上記の通りご報告申し上げます。")
     c.drawString(30 * mm, y - 20 * mm, f"報告日：{rep_date.strftime('%Y年%m月%d日')}")
@@ -363,11 +369,20 @@ class PDFService:
         w, h = A4
         mx = 20 * mm
 
-        _draw_cover_page(c, w, h, period_number, drange, corp)
-        _draw_balance_sheet_page(c, w, h, mx, rpt, period_number, drange)
-        _draw_profit_and_loss_pages(c, w, h, mx, rpt, period_number, drange)
-        _draw_supporting_schedules_page(c, w, h, mx, rpt, period_number)
-        _draw_signature_page(c, w, mx, h, corp, rep_date, aud_date)
+        ctx = _PdfPageContext(
+            canvas=c,
+            width=w,
+            height=h,
+            margin_x=mx,
+            period_number=period_number,
+            date_range=drange,
+        )
+
+        _draw_cover_page(ctx, corp)
+        _draw_balance_sheet_page(ctx, rpt)
+        _draw_profit_and_loss_pages(ctx, rpt)
+        _draw_supporting_schedules_page(ctx, rpt)
+        _draw_signature_page(ctx, corp, rep_date, aud_date)
 
         c.save()
         buffer.seek(0)

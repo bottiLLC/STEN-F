@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -29,6 +30,23 @@ from app.ui.master_helpers import (
     build_counterparty_df,
     extract_selected_pk_ids,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _MasterEditorSpec[T]:
+    """Immutable configuration binding a master DataFrame editor to its CRUD handlers."""
+
+    base_key: str
+    entity_label: str
+    column_config: dict[str, Any]
+    column_order: list[str]
+    plan_builder: Callable[
+        [list[dict[str, Any]], dict[Any, dict[str, Any]], list[Any]], CommitPlan[T]
+    ]
+    save_fn: Callable[[MasterService, T], Awaitable[Any]]
+    delete_fn: Callable[[MasterService, int], Awaitable[Any]]
+    batch_delete_button_key: str
+    batch_delete_handler: Callable[[MasterService, list[int]], Awaitable[str | None]]
 
 
 def _execute_commit_plan[T](
@@ -165,17 +183,7 @@ def _render_batch_delete_bar(
 
 def _render_master_editor_section[T](
     df: pd.DataFrame,
-    base_key: str,
-    entity_label: str,
-    column_config: dict[str, Any],
-    column_order: list[str],
-    plan_builder: Callable[
-        [list[dict[str, Any]], dict[Any, dict[str, Any]], list[Any]], CommitPlan[T]
-    ],
-    save_fn: Callable[[MasterService, T], Awaitable[Any]],
-    delete_fn: Callable[[MasterService, int], Awaitable[Any]],
-    batch_delete_button_key: str,
-    batch_delete_handler: Callable[[MasterService, list[int]], Awaitable[str | None]],
+    spec: _MasterEditorSpec[T],
 ) -> None:
     """Render shared master editor grid, commit handler, and batch-delete action."""
 
@@ -184,24 +192,26 @@ def _render_master_editor_section[T](
         edited: dict[Any, dict[str, Any]],
         deleted: list[Any],
     ) -> bool:
-        plan = plan_builder(added, edited, deleted)
-        return _execute_commit_plan(plan, save_fn, delete_fn, entity_label)
+        plan = spec.plan_builder(added, edited, deleted)
+        return _execute_commit_plan(
+            plan, spec.save_fn, spec.delete_fn, spec.entity_label
+        )
 
     edited_df = render_accounting_editor(
         df,
         pk_column="id",
-        base_key=base_key,
+        base_key=spec.base_key,
         on_commit=on_commit,
-        column_config=column_config,
-        column_order=column_order,
+        column_config=spec.column_config,
+        column_order=spec.column_order,
         num_rows="add",
     )
     _render_batch_delete_bar(
         edited_df,
-        entity_label,
-        f"{base_key}_version",
-        batch_delete_button_key,
-        batch_delete_handler,
+        spec.entity_label,
+        f"{spec.base_key}_version",
+        spec.batch_delete_button_key,
+        spec.batch_delete_handler,
     )
 
 
@@ -311,16 +321,18 @@ def render_accounts_section(accounts: list[Account]) -> None:
         return None
 
     _render_master_editor_section(
-        df=acc_df,
-        base_key="editor_accounts",
-        entity_label="勘定科目",
-        column_config=col_cfg_acc,
-        column_order=["selected", "code", "name", "type", "description"],
-        plan_builder=lambda a, e, d: build_account_commit_plan(a, e, d, accounts),
-        save_fn=lambda s, item: s.save_account(item),
-        delete_fn=lambda s, pk: s.delete_account(pk),
-        batch_delete_button_key="btn_delete_selected_accounts",
-        batch_delete_handler=delete_accounts_if_unused,
+        acc_df,
+        _MasterEditorSpec(
+            base_key="editor_accounts",
+            entity_label="勘定科目",
+            column_config=col_cfg_acc,
+            column_order=["selected", "code", "name", "type", "description"],
+            plan_builder=lambda a, e, d: build_account_commit_plan(a, e, d, accounts),
+            save_fn=lambda s, item: s.save_account(item),
+            delete_fn=lambda s, pk: s.delete_account(pk),
+            batch_delete_button_key="btn_delete_selected_accounts",
+            batch_delete_handler=delete_accounts_if_unused,
+        ),
     )
 
 
@@ -378,27 +390,29 @@ def render_counterparties_section(
         return None
 
     _render_master_editor_section(
-        df=cp_df,
-        base_key="editor_counterparties",
-        entity_label="取引先",
-        column_config=col_cfg_cp,
-        column_order=[
-            "selected",
-            "name",
-            "name_kana",
-            "trade_name",
-            "invoice_number",
-            "debit_account",
-            "credit_account",
-            "description_template",
-        ],
-        plan_builder=lambda a, e, d: build_counterparty_commit_plan(
-            a, e, d, cps, acc_label_to_id, acc_id_to_label
+        cp_df,
+        _MasterEditorSpec(
+            base_key="editor_counterparties",
+            entity_label="取引先",
+            column_config=col_cfg_cp,
+            column_order=[
+                "selected",
+                "name",
+                "name_kana",
+                "trade_name",
+                "invoice_number",
+                "debit_account",
+                "credit_account",
+                "description_template",
+            ],
+            plan_builder=lambda a, e, d: build_counterparty_commit_plan(
+                a, e, d, cps, acc_label_to_id, acc_id_to_label
+            ),
+            save_fn=lambda s, item: s.save_counterparty(item),
+            delete_fn=lambda s, pk: s.delete_counterparty(pk),
+            batch_delete_button_key="btn_delete_selected_counterparties",
+            batch_delete_handler=delete_cps,
         ),
-        save_fn=lambda s, item: s.save_counterparty(item),
-        delete_fn=lambda s, pk: s.delete_counterparty(pk),
-        batch_delete_button_key="btn_delete_selected_counterparties",
-        batch_delete_handler=delete_cps,
     )
 
 
@@ -435,16 +449,18 @@ def render_abstracts_section(
         return None
 
     _render_master_editor_section(
-        df=abs_df,
-        base_key="editor_abstracts",
-        entity_label="摘要",
-        column_config=col_cfg_abs,
-        column_order=["selected", "text", "account"],
-        plan_builder=lambda a, e, d: build_abstract_commit_plan(
-            a, e, d, abs_list, acc_label_to_id
+        abs_df,
+        _MasterEditorSpec(
+            base_key="editor_abstracts",
+            entity_label="摘要",
+            column_config=col_cfg_abs,
+            column_order=["selected", "text", "account"],
+            plan_builder=lambda a, e, d: build_abstract_commit_plan(
+                a, e, d, abs_list, acc_label_to_id
+            ),
+            save_fn=lambda s, item: s.save_abstract(item),
+            delete_fn=lambda s, pk: s.delete_abstract(pk),
+            batch_delete_button_key="btn_delete_selected_abstracts",
+            batch_delete_handler=delete_abstracts,
         ),
-        save_fn=lambda s, item: s.save_abstract(item),
-        delete_fn=lambda s, pk: s.delete_abstract(pk),
-        batch_delete_button_key="btn_delete_selected_abstracts",
-        batch_delete_handler=delete_abstracts,
     )

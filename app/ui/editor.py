@@ -15,11 +15,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 import re
 from typing import Any, Literal
 import pandas as pd
 from pydantic import ValidationError
 import streamlit as st
+
+
+@dataclass(frozen=True, slots=True)
+class _EditorPendingDelta:
+    """Immutable snapshot of pending row additions, edits, and deletions."""
+
+    added: list[dict[str, Any]]
+    edited: dict[Any, dict[str, Any]]
+    deleted: list[Any]
+
+    @property
+    def has_changes(self) -> bool:
+        """Return True when at least one pending mutation exists."""
+        return bool(self.added or self.edited or self.deleted)
 
 
 def clean_editor_text(value: object) -> str | None:
@@ -35,7 +50,7 @@ def _extract_editor_deltas(
     pk_column: str,
     current_key: str,
     pending_key: str,
-) -> tuple[list[dict[str, Any]], dict[Any, dict[str, Any]], list[Any]]:
+) -> _EditorPendingDelta:
     """Extract added, edited, and deleted deltas mapped to primary keys."""
     state = st.session_state.get(current_key, {})
     raw_added: list[dict[str, Any]] = state.get("added_rows", [])
@@ -69,16 +84,18 @@ def _extract_editor_deltas(
         pk_edited_map = pending.get("edited", {})
         pk_deleted_list = pending.get("deleted", [])
 
-    return added_list, pk_edited_map, pk_deleted_list
+    return _EditorPendingDelta(
+        added=added_list,
+        edited=pk_edited_map,
+        deleted=pk_deleted_list,
+    )
 
 
 def _render_editor_action_bar(
     current_key: str,
     version_key: str,
     pending_key: str,
-    added_list: list[dict[str, Any]],
-    pk_edited_map: dict[Any, dict[str, Any]],
-    pk_deleted_list: list[Any],
+    delta: _EditorPendingDelta,
     on_commit: Callable[
         [list[dict[str, Any]], dict[Any, dict[str, Any]], list[Any]], Any
     ],
@@ -87,8 +104,8 @@ def _render_editor_action_bar(
     col_info, col_actions = st.columns([5, 4])
     with col_info:
         st.info(
-            f"変更が検出されました（追加: {len(added_list)}件, "
-            f"更新: {len(pk_edited_map)}件, 削除: {len(pk_deleted_list)}件）"
+            f"変更が検出されました（追加: {len(delta.added)}件, "
+            f"更新: {len(delta.edited)}件, 削除: {len(delta.deleted)}件）"
         )
     with col_actions:
         with st.container(horizontal=True, horizontal_alignment="right"):
@@ -111,7 +128,7 @@ def _render_editor_action_bar(
                 width="content",
             ):
                 try:
-                    commit_ok = on_commit(added_list, pk_edited_map, pk_deleted_list)
+                    commit_ok = on_commit(delta.added, delta.edited, delta.deleted)
                     if commit_ok is False:
                         return
                 except Exception as err:
@@ -172,17 +189,13 @@ def render_accounting_editor(
         key=current_key,
     )
 
-    added_list, pk_edited_map, pk_deleted_list = _extract_editor_deltas(
-        df, pk_column, current_key, pending_key
-    )
-    if on_commit and (added_list or pk_edited_map or pk_deleted_list):
+    delta = _extract_editor_deltas(df, pk_column, current_key, pending_key)
+    if on_commit and delta.has_changes:
         _render_editor_action_bar(
             current_key,
             version_key,
             pending_key,
-            added_list,
-            pk_edited_map,
-            pk_deleted_list,
+            delta,
             on_commit,
         )
 
