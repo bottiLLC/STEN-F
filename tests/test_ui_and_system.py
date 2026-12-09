@@ -778,3 +778,16 @@ def test_master_batch_delete_requires_two_step_confirmation() -> None:
 
     confirm_btns[0].click().run()
     assert not any(c.id == cp_id for c in run_async(_list_cps()))
+
+
+def test_app_version_matches_pyproject() -> None:
+    """Ensure app.__version__ stays synchronized with pyproject.toml."""
+    import tomllib
+    from pathlib import Path
+
+    import app
+    from app.core_foundation import APP_VERSION
+
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    assert app.__version__ == APP_VERSION == data["project"]["version"] == "1.2.1"

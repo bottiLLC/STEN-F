@@ -16,7 +16,7 @@ if str(_ROOT) not in sys.path:
 import streamlit as st
 
 from backup_manager import get_backup_dir, run_backup, set_backup_dir
-from app.core_foundation import DI, log, run_async, run_scoped, settings
+from app.core_foundation import APP_VERSION, DI, log, run_async, run_scoped, settings
 from app.domain_contracts import (
     Corporation,
     FiscalYear,
@@ -107,7 +107,7 @@ def render_sidebar(corp_info: Corporation | None, open_fy: FiscalYear | None) ->
     """
     with st.sidebar:
         st.title("STEN-F 会計")
-        st.caption("Simple Tough Effective Next-generation Finance")
+        st.caption(f"v{APP_VERSION} · Simple Tough Effective Next-generation Finance")
         st.divider()
         if corp_info and corp_info.name:
             st.markdown(f"**{corp_info.name}**")
@@ -135,7 +135,7 @@ def render_sidebar(corp_info: Corporation | None, open_fy: FiscalYear | None) ->
 def main() -> None:
     """Streamlit application root coordinator."""
     st.set_page_config(
-        page_title="STEN-F 会計システム",
+        page_title=f"STEN-F 会計システム v{APP_VERSION}",
         page_icon=":material/account_balance:",
         layout="wide",
         initial_sidebar_state="expanded",

@@ -1,5 +1,6 @@
 # STEN-F (Simple Tough Effective Next-generation Finance)
 
+![Version](https://img.shields.io/badge/version-v1.2.1-1E3A8A.svg)
 [![CI](https://github.com/bottiLLC/STEN-F/actions/workflows/ci.yml/badge.svg)](https://github.com/bottiLLC/STEN-F/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.14-blue.svg)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.67+-FF4B4B.svg)](https://streamlit.io/)
@@ -72,13 +73,15 @@ All runtime states, local databases, logs, and attachments are strictly isolated
 ```
 STEN-F/
 ├── app/                        # Monocoque Application Packages
-│   ├── ai_ocr_service.py       # Gemini GenAI multimodal voucher extraction
-│   ├── application_services.py # Business operations and financial workflows
+│   ├── ai_ocr_service/         # Gemini GenAI multimodal OCR & composite matching (client.py, matching.py)
+│   ├── application_services/   # Business workflows (container.py, fiscal_year_service.py, journal_service.py, ledger_service.py, master_service.py)
 │   ├── core_foundation.py      # App configuration, logging, and error handling
 │   ├── domain_contracts.py     # Pydantic v2 models, entities, and validation invariants
-│   ├── external_services.py    # ReportLab PDF report generation & NTA T-number lookup
-│   ├── storage_repository.py   # Async SQLAlchemy repository and database schema
-│   └── ui/                     # Streamlit views, layouts, and CSS design tokens
+│   ├── external_services.py    # NTA T-number lookup & external service re-exports
+│   ├── file_storage_service.py # Local voucher file storage service
+│   ├── pdf_report_service.py   # ReportLab B/S & P/L PDF report generation
+│   ├── storage_repository/     # Async SQLAlchemy persistence (database.py, ledger_repository.py, master_repository.py)
+│   └── ui/                     # Streamlit views/, design_system.py, financial_statements.py, editor.py, *_section(s).py, *_helpers.py
 ├── data/                       # STRICT DATA ISOLATION ROOT (Persistent state)
 │   ├── backups/                # Verified atomic ZIP backup archives
 │   ├── logs/                   # Rotated execution and audit logs
@@ -104,7 +107,7 @@ Configure environment variables via `.env` or system environment:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | *(None / Required)* | Google Gemini API key for multimodal voucher OCR |
-| `GEMINI_DEFAULT_MODEL` | `gemini-2.5-flash` | Gemini model name used for document extraction |
+| `GEMINI_DEFAULT_MODEL` | `gemini-3.5-flash-lite` | Gemini model name used for document extraction |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./data/sten_f.db` | Async SQLAlchemy SQLite connection string |
 | `BACKUP_DIR` | `data/backups` | Target path for verified atomic backup ZIP archives |
 
@@ -139,6 +142,11 @@ uv run streamlit run app.py
 - **Single-Tenant Local Focus**: Designed as a single-organization, single-user desktop accounting tool running on local SQLite. Multi-tenant concurrent writes are out of scope.
 - **Statutory Compliance Responsibility**: STEN-F provides tools supporting statutory accounting standards and E-Bookkeeping Act requirements, but legal audit and final tax reporting accuracy remain the user's responsibility.
 - **AI OCR Cloud Quotas**: OCR transcription requires connectivity to Google Gemini API endpoints and depends on user API quota. Manual entry is always available as zero-dependency fallback.
+
+### Release Notes (v1.2.1)
+- **Modularized Backend & UI Architecture**: Split core packages into focused modules (`ai_ocr_service/`, `application_services/`, `storage_repository/`, `pdf_report_service.py`, `file_storage_service.py`) and decomposed UI sections and helpers.
+- **Streamlit 1.67+ Industrial Minimalism UI**: Aligned design tokens and layout ergonomics, added popup evidence viewer, red-slip cancellation filter, and integrated the System Diagnostic harness.
+- **Hardened Accounting & Boundary Validation**: Enforced `Decimal` tax rates, fail-fast period and balance guards, corporate tax B/S integration, and single-page P/L PDF pagination guards.
 
 ---
 
@@ -202,13 +210,15 @@ flowchart TD
 ```
 STEN-F/
 ├── app/                        # アプリケーションパッケージ
-│   ├── ai_ocr_service.py       # Gemini GenAI による証憑 OCR 抽出
-│   ├── application_services.py # 会計ビジネスロジックおよびワークフロー
+│   ├── ai_ocr_service/         # Gemini GenAI マルチモーダル OCR・複合照合 (client.py, matching.py)
+│   ├── application_services/   # 会計ビジネスロジック (container.py, fiscal_year_service.py, journal_service.py, ledger_service.py, master_service.py)
 │   ├── core_foundation.py      # 設定管理・構造化ログ・例外定義
 │   ├── domain_contracts.py     # Pydantic v2 ドメインモデル・契約・バリデータ
-│   ├── external_services.py    # ReportLab 決算書PDF生成・国税庁T番号照合
-│   ├── storage_repository.py   # SQLAlchemy 2.0 Async リポジトリ & スキーマ
-│   └── ui/                     # Streamlit 画面実装・レイアウト・デザイントークン
+│   ├── external_services.py    # 国税庁T番号照合・外部サービス再エクスポート
+│   ├── file_storage_service.py # ローカル証憑ファイル保存サービス
+│   ├── pdf_report_service.py   # ReportLab 決算書 (B/S・P/L) PDF生成
+│   ├── storage_repository/     # SQLAlchemy 2.0 Async 永続化層 (database.py, ledger_repository.py, master_repository.py)
+│   └── ui/                     # Streamlit views/, design_system.py, financial_statements.py, editor.py, *_section(s).py, *_helpers.py
 ├── data/                       # 永続化データ絶対隔離ディレクトリ
 │   ├── backups/                # testzip 検証済みアトミック ZIP バックアップ
 │   ├── logs/                   # 日次ローテーション実行ログ
@@ -234,7 +244,7 @@ STEN-F/
 | 環境変数名 | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | *(未設定 / 必須)* | Google Gemini API キー（AI OCR 証憑読取機能に必要） |
-| `GEMINI_DEFAULT_MODEL` | `gemini-2.5-flash` | OCR推論に使用するデフォルト Gemini モデル識別子 |
+| `GEMINI_DEFAULT_MODEL` | `gemini-3.5-flash-lite` | OCR推論に使用するデフォルト Gemini モデル識別子 |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./data/sten_f.db` | 非同期 SQLAlchemy 接続文字列 |
 | `BACKUP_DIR` | `data/backups` | 自動バックアップ ZIP アーカイブの出力先ディレクトリ |
 
@@ -269,6 +279,11 @@ uv run streamlit run app.py
 - **シングルテナント排他仕様**: SQLite を基盤とした単一事業者・デスクトップ向けの設計であり、複数ユーザーからの同時書き込みトランザクションは対象外としています。
 - **税務申告の利用者自己責任**: 本システムは複式簿記および電帳法・インボイス制度の要件支援を提供しますが、帳簿の適法性および確定申告書類の最終妥当性は利用者が自己の責任において確認・判断するものとします。
 - **外部 API 依存とフォールバック**: AI OCR は Google Gemini API を利用するため、API の利用制限（Quota）やネットワーク切断時には手動での伝票起票へフォールバックして運用を継続できます。
+
+### リリースノート (v1.2.1)
+- **バックエンド・UI のモジュール分割**: 主要パッケージ（`ai_ocr_service/`、`application_services/`、`storage_repository/`、`pdf_report_service.py`、`file_storage_service.py`）および UI セクション／ヘルパーの責務分離を実施。
+- **Streamlit 1.67+ インダストリアルUI刷新**: 統一デザイントークン適用、ポップアップ証憑ビューア、赤伝票取消フィルタ、および System Diagnostic ハーネスを統合。
+- **会計不変性・境界バリデーション強化**: `Decimal` 税率検証、期間・貸借の fail-fast ガード、法人税等の B/S 統合、P/L PDF の単一ページ収容ガードを強化。
 
 ---
 Copyright (C) 2026 合同会社ぼっち (bottiLLC). All rights reserved.

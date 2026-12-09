@@ -15,3 +15,10 @@
 """STEN-F Accounting Application Package."""
 
 from __future__ import annotations
+
+from typing import Final
+
+from app.core_foundation import APP_VERSION
+
+__version__: Final[str] = APP_VERSION
+__all__ = ["__version__"]
