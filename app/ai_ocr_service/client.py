@@ -183,10 +183,6 @@ async def _load_vendor_master_records() -> list[VendorMasterRecord]:
 
     async with container.master_service_scope() as master_service:
         cps = await master_service.get_counterparties()
-        accounts = await master_service.get_accounts()
-        acc_id_to_name: dict[str, str] = {
-            str(a.id): a.name for a in accounts if a.id is not None
-        }
         return [
             VendorMasterRecord(
                 vendor_id=cp.id or 0,
@@ -195,13 +191,13 @@ async def _load_vendor_master_records() -> list[VendorMasterRecord]:
                 invoice_number=cp.invoice_number,
                 tel=cp.tel,
                 debit_account=(
-                    acc_id_to_name.get(str(cp.debit_account_id))
-                    if cp.debit_account_id
+                    str(cp.debit_account_id)
+                    if cp.debit_account_id is not None
                     else None
                 ),
                 credit_account=(
-                    acc_id_to_name.get(str(cp.credit_account_id))
-                    if cp.credit_account_id
+                    str(cp.credit_account_id)
+                    if cp.credit_account_id is not None
                     else None
                 ),
                 description_template=cp.description_template,

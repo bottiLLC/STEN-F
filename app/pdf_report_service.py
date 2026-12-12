@@ -105,26 +105,42 @@ def _draw_cover_page(
 
 
 def _draw_bs_section(
-    c: canvas.Canvas,
+    ctx: _PdfPageContext,
     sec: FinancialSection,
     lbl: str,
     val: int,
     cy: float,
 ) -> float:
-    """Draw one Balance Sheet section block and return updated Y cursor."""
+    """Draw one Balance Sheet section block with overflow pagination and return updated Y cursor."""
+    c = ctx.canvas
     c.setFont(settings.FONT_NAME, 11)
     is_asset = "負債" not in sec.title and "純資産" not in sec.title
     xt, xl, xv = (
         (30 * mm, 35 * mm, 100 * mm) if is_asset else (110 * mm, 115 * mm, 180 * mm)
     )
+    if cy < 32 * mm:
+        c.showPage()
+        _draw_pdf_header(ctx, "貸借対照表 (続)")
+        cy = ctx.height - 42 * mm
+        c.setFont(settings.FONT_NAME, 11)
     c.drawString(xt, cy, sec.title)
     cy -= 8 * mm
     c.setFont(settings.FONT_NAME, 10)
     for r in sec.rows:
         if r.balance != 0:
+            if cy < 22 * mm:
+                c.showPage()
+                _draw_pdf_header(ctx, "貸借対照表 (続)")
+                cy = ctx.height - 42 * mm
+                c.setFont(settings.FONT_NAME, 10)
             c.drawString(xl, cy, r.account_name)
             c.drawRightString(xv, cy, f"{r.balance:,}")
             cy -= 5 * mm
+    if cy < 22 * mm:
+        c.showPage()
+        _draw_pdf_header(ctx, "貸借対照表 (続)")
+        cy = ctx.height - 42 * mm
+        c.setFont(settings.FONT_NAME, 10)
     cy -= 2 * mm
     c.line(xl, cy, xv, cy)
     cy -= 8 * mm
@@ -143,30 +159,37 @@ def _draw_balance_sheet_page(
     y = ctx.height - 40 * mm
 
     yl = _draw_bs_section(
-        c, rpt.current_assets, "流動資産合計", rpt.current_assets.total, y - 6 * mm
+        ctx, rpt.current_assets, "流動資産合計", rpt.current_assets.total, y - 6 * mm
     )
     yl = _draw_bs_section(
-        c, rpt.fixed_assets, "固定資産合計", rpt.fixed_assets.total, yl
+        ctx, rpt.fixed_assets, "固定資産合計", rpt.fixed_assets.total, yl
     )
-    if rpt.deferred_assets.total != 0:
+    if rpt.deferred_assets.total != 0 or any(
+        r.balance != 0 for r in rpt.deferred_assets.rows
+    ):
         yl = _draw_bs_section(
-            c, rpt.deferred_assets, "繰延資産合計", rpt.deferred_assets.total, yl
+            ctx, rpt.deferred_assets, "繰延資産合計", rpt.deferred_assets.total, yl
         )
 
     yr = _draw_bs_section(
-        c,
+        ctx,
         rpt.current_liabilities,
         "流動負債合計",
         rpt.current_liabilities.total,
         y - 6 * mm,
     )
     yr = _draw_bs_section(
-        c, rpt.fixed_liabilities, "固定負債合計", rpt.fixed_liabilities.total, yr
+        ctx, rpt.fixed_liabilities, "固定負債合計", rpt.fixed_liabilities.total, yr
     )
     c.line(115 * mm, yr + 2, 180 * mm, yr + 2)
     c.drawString(115 * mm, yr - 6 * mm, "負債合計")
     c.drawRightString(180 * mm, yr - 6 * mm, f"{rpt.total_liabilities:,}")
     yr -= 18 * mm
+
+    if yr < 35 * mm:
+        c.showPage()
+        _draw_pdf_header(ctx, "貸借対照表 (続)")
+        yr = ctx.height - 42 * mm
 
     c.setFont(settings.FONT_NAME, 11)
     c.drawString(110 * mm, yr, "【純資産の部】")
@@ -174,6 +197,11 @@ def _draw_balance_sheet_page(
     c.setFont(settings.FONT_NAME, 10)
     for r in rpt.equity.rows:
         if r.balance != 0:
+            if yr < 22 * mm:
+                c.showPage()
+                _draw_pdf_header(ctx, "貸借対照表 (続)")
+                yr = ctx.height - 42 * mm
+                c.setFont(settings.FONT_NAME, 10)
             c.drawString(115 * mm, yr, r.account_name)
             c.drawRightString(180 * mm, yr, f"{r.balance:,}")
             yr -= 5 * mm
@@ -187,6 +215,10 @@ def _draw_balance_sheet_page(
 
     # Enforce bottom alignment (equal visual height) between Assets and Liabilities/Equity
     grand_total_y = min(yl - 6 * mm, yr - 26 * mm)
+    if grand_total_y < 20 * mm:
+        c.showPage()
+        _draw_pdf_header(ctx, "貸借対照表 (続)")
+        grand_total_y = ctx.height - 50 * mm
     rule_y = grand_total_y + 6 * mm
     c.setFont(settings.FONT_NAME, 11)
     c.line(35 * mm, rule_y, 100 * mm, rule_y)
@@ -207,14 +239,14 @@ def _draw_profit_and_loss_pages(
     """Render vertical waterfall Profit and Loss pages with automatic page breaks."""
     c = ctx.canvas
     _draw_pdf_header(ctx, "損益計算書 (Profit & Loss)")
-    y, xl, xv = ctx.height - 32 * mm, 30 * mm, 170 * mm
+    y, xl, xv = ctx.height - 42 * mm, 30 * mm, 170 * mm
 
     def ensure_space(required_mm: float) -> None:
         nonlocal y
         if y - required_mm < 22 * mm:
             c.showPage()
             _draw_pdf_header(ctx, "損益計算書 (続)")
-            y = ctx.height - 32 * mm
+            y = ctx.height - 42 * mm
 
     def draw_pl_sec(sec: FinancialSection) -> None:
         nonlocal y
@@ -279,12 +311,20 @@ def _draw_supporting_schedules_page(
     ctx: _PdfPageContext,
     rpt: FinancialReport,
 ) -> None:
-    """Render supporting schedules for SG&A and Cost of Sales."""
+    """Render supporting schedules for SG&A and Cost of Sales with pagination."""
     c = ctx.canvas
     _draw_pdf_header(ctx, "附属明細書", include_date_range=False)
-    y = ctx.height - 40 * mm
+    y = ctx.height - 42 * mm
+
+    def ensure_space(required_mm: float) -> None:
+        nonlocal y
+        if y - required_mm < 22 * mm:
+            c.showPage()
+            _draw_pdf_header(ctx, "附属明細書 (続)", include_date_range=False)
+            y = ctx.height - 42 * mm
 
     for sec in (rpt.sga, rpt.cost_of_sales):
+        ensure_space(16 * mm)
         c.setFont(settings.FONT_NAME, 11)
         c.drawString(
             30 * mm, y, f"{sec.title.replace('【', '').replace('】', '')} 明細"
@@ -297,9 +337,12 @@ def _draw_supporting_schedules_page(
             y -= 8 * mm
             continue
         for r in active_rows:
+            ensure_space(6 * mm)
+            c.setFont(settings.FONT_NAME, 10)
             c.drawString(35 * mm, y, r.account_name)
             c.drawRightString(150 * mm, y, f"{r.balance:,}")
             y -= 5 * mm
+        ensure_space(12 * mm)
         y -= 2 * mm
         c.line(35 * mm, y, 150 * mm, y)
         c.drawString(35 * mm, y - 6 * mm, "合計")

@@ -414,7 +414,11 @@ def build_balance_sheet_html(
         _render_bs_section_html(rpt.current_assets, hide_zero),
         _render_bs_section_html(rpt.fixed_assets, hide_zero),
     ]
-    if rpt.deferred_assets.total != 0 or (not hide_zero and rpt.deferred_assets.rows):
+    if (
+        rpt.deferred_assets.total != 0
+        or any(r.balance != 0 for r in rpt.deferred_assets.rows)
+        or (not hide_zero and rpt.deferred_assets.rows)
+    ):
         left_body.append(_render_bs_section_html(rpt.deferred_assets, hide_zero))
 
     left_col = (
@@ -450,8 +454,8 @@ def build_balance_sheet_html(
             f"</div>"
         )
 
-    # Display Net Income row under equity if non-zero or explicitly tracked
-    if rpt.net_income != 0:
+    # Display Net Income row under equity if non-zero or when showing zero rows
+    if rpt.net_income != 0 or not hide_zero:
         income_label = "当期純利益" if rpt.net_income >= 0 else "当期純損失"
         right_body.append(
             f'<div class="fs-row fs-bs-item">'

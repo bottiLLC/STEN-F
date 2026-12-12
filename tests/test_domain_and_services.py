@@ -676,7 +676,6 @@ def test_account_type_from_any_with_invalid_input_raises_value_error(
     [
         (5000, 0, 5000),
         (0, 8000, 8000),
-        (0, 0, 0),
         (1000000, 0, 1000000),
     ],
 )
@@ -1129,3 +1128,159 @@ async def test_delete_fiscal_year_rejects_closed_or_populated_periods(
         await ms.delete_fiscal_year(fy_empty.id)
         remaining_ids = {fy.id for fy in await ms.get_fiscal_years()}
         assert fy_empty.id not in remaining_ids
+
+
+@pytest.mark.asyncio
+async def test_opening_balance_reregistration_after_reversal_and_deficit(
+    container: Container,
+) -> None:
+    """Verify A-1: reversed opening balance allows re-registration and negative equity (deficit)."""
+    async with container.master_service_scope() as ms:
+        accs = await ms.get_accounts()
+        cash = next(a for a in accs if a.code == "1110")
+        re_acc = await ms.save_account(
+            Account(code="3120", name="繰越利益剰余金", type=AccountType.EQUITY)
+        )
+        fys = await ms.get_fiscal_years()
+        fy = fys[0]
+        assert cash.id is not None and re_acc.id is not None
+
+    async with container.journal_service_scope() as js:
+        op_id = await js.register_opening_balance(
+            fy.start_date,
+            {str(cash.id): "100000"},
+            {str(re_acc.id): "100000"},
+        )
+        await js.reverse_journal_entry(op_id, reason="期首残高修正")
+        # Re-register with negative equity (accumulated deficit):
+        # Cash 50,000 + Deficit (-50,000 -> Dr 50,000) vs ... let's add Capital 100,000
+    async with container.master_service_scope() as ms:
+        cap_acc = await ms.save_account(
+            Account(code="3110", name="資本金", type=AccountType.EQUITY)
+        )
+        assert cap_acc.id is not None
+
+    async with container.journal_service_scope() as js:
+        op_id2 = await js.register_opening_balance(
+            fy.start_date,
+            {str(cash.id): "50000"},
+            {str(cap_acc.id): "100000", str(re_acc.id): "-50000"},
+        )
+        assert op_id2 > op_id
+
+
+@pytest.mark.asyncio
+async def test_close_fiscal_year_is_atomic_on_failure(
+    container: Container,
+) -> None:
+    """Verify A-2: close_fiscal_year rolls back next FY & rollover if final save fails."""
+    async with container.master_service_scope() as ms:
+        await ms.save_account(
+            Account(code="3120", name="繰越利益剰余金", type=AccountType.EQUITY)
+        )
+        fys = await ms.get_fiscal_years()
+        fy = fys[0]
+        assert fy.id is not None
+
+    async with container.fiscal_year_service_scope() as fys_svc:
+        orig_save = fys_svc.master_service.save_fiscal_year
+        call_count = 0
+
+        async def flaky_save(fy: FiscalYear, *, auto_commit: bool = True) -> FiscalYear:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 2:
+                raise RuntimeError("Simulated DB failure on close")
+            return await orig_save(fy, auto_commit=auto_commit)
+
+        fys_svc.master_service.save_fiscal_year = flaky_save  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="Simulated DB failure"):
+            await fys_svc.close_fiscal_year(fy.id, next_fy_name="第2期")
+
+    async with container.master_service_scope() as ms:
+        all_fys = await ms.get_fiscal_years()
+        assert len(all_fys) == 1
+        assert all_fys[0].status == "OPEN"
+
+
+@pytest.mark.asyncio
+async def test_account_referential_integrity_and_same_period_reversal(
+    container: Container,
+) -> None:
+    """Verify A-4 & B-1: protected 3120, used account type lock, FK refs, and same-period reversal."""
+    today = date.today()
+    async with container.master_service_scope() as ms:
+        accs = await ms.get_accounts()
+        cash = next(a for a in accs if a.code == "1110")
+        sales = next(a for a in accs if a.code == "4110")
+        re_acc = await ms.save_account(
+            Account(code="3120", name="繰越利益剰余金", type=AccountType.EQUITY)
+        )
+        unused_acc = await ms.save_account(
+            Account(code="6170", name="消耗品費", type=AccountType.SGA)
+        )
+        assert (
+            cash.id is not None
+            and sales.id is not None
+            and re_acc.id is not None
+            and unused_acc.id is not None
+        )
+        await ms.save_abstract(Abstract(account_id=unused_acc.id, text="文具代"))
+        with pytest.raises(ValueError, match="システム必須科目"):
+            await ms.delete_account(re_acc.id)
+        with pytest.raises(ValueError, match="摘要または取引先マスタで参照"):
+            await ms.delete_account(unused_acc.id)
+
+        next_fy = await ms.save_fiscal_year(
+            FiscalYear(
+                name="次期",
+                start_date=date(today.year + 1, 1, 1),
+                end_date=date(today.year + 1, 12, 31),
+                status="OPEN",
+                period_number=2,
+            )
+        )
+        assert next_fy.id is not None
+
+    async with container.journal_service_scope() as js:
+        with pytest.raises(ValueError, match="存在しない勘定科目ID"):
+            await js.add_journal_entry(
+                Transaction(
+                    occurred_at=date(today.year, 5, 1),
+                    description="不正科目",
+                    lines=[
+                        TransactionLine(account_id=99999, debit=100, credit=0),
+                        TransactionLine(account_id=sales.id, debit=0, credit=100),
+                    ],
+                )
+            )
+        tx_id = await js.add_journal_entry(
+            Transaction(
+                occurred_at=date(today.year, 5, 1),
+                description="通常売上",
+                counterparty="株式会社テスト",
+                invoice_number="1234567890123",
+                lines=[
+                    TransactionLine(account_id=cash.id, debit=1000, credit=0),
+                    TransactionLine(account_id=sales.id, debit=0, credit=1000),
+                ],
+            )
+        )
+        with pytest.raises(ValueError, match="同一の進行中会計年度内"):
+            await js.reverse_journal_entry(
+                tx_id, cancel_date=date(today.year + 1, 1, 10)
+            )
+
+    async with container.master_service_scope() as ms:
+        with pytest.raises(ValueError, match="勘定区分は変更できません"):
+            await ms.save_account(
+                Account(
+                    id=cash.id,
+                    code=cash.code,
+                    name=cash.name,
+                    type=AccountType.CURRENT_LIABILITY,
+                )
+            )
+        cps = await ms.get_counterparties()
+        cp = next(c for c in cps if c.name == "株式会社テスト")
+        assert cp.invoice_number == "T1234567890123"

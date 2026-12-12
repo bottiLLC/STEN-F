@@ -555,6 +555,7 @@ def test_submit_voucher_transaction_resets_lock_on_validation_error(
 
     _submit_voucher_transaction(
         0,
+        0,
         date(2026, 5, 1),
         "テスト摘要",
         "テスト取引先",
@@ -570,3 +571,21 @@ def test_submit_voucher_transaction_resets_lock_on_validation_error(
     assert fake_state["journal_tx_submitting"] is False
     assert len(errors) == 1
     assert "仕訳登録エラー:" in errors[0]
+
+
+def test_validate_voucher_editor_lines_flags_incomplete_rows() -> None:
+    """Verify B-3: incomplete voucher rows (missing account or zero amount) are flagged."""
+    from app.ui.journal_helpers import validate_voucher_editor_lines
+
+    df = pd.DataFrame(
+        [
+            {
+                "debit_account": "",
+                "debit_amount": 1000,
+                "credit_account": "1110: 現金",
+                "credit_amount": 0,
+            }
+        ]
+    )
+    errs = validate_voucher_editor_lines(df, {"1110: 現金": 1})
+    assert len(errs) == 2

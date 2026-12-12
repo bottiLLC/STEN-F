@@ -27,6 +27,7 @@ from app.ui.journal_helpers import (
     build_voucher_transaction,
     parse_voucher_editor_lines,
     resolve_ocr_date,
+    validate_voucher_editor_lines,
 )
 
 
@@ -86,6 +87,9 @@ def _render_ocr_upload_step(form_ver: int) -> Any:
                 st.session_state["ocr_result"] = ocr_res
                 st.session_state["ocr_bytes"] = file_bytes
                 st.session_state["ocr_filename"] = file_name
+                st.session_state["voucher_prefill_version"] = (
+                    int(st.session_state.get("voucher_prefill_version", 0)) + 1
+                )
                 if ocr_res.needs_manual_review:
                     st.warning(
                         f"AI解析完了（照合スコア: {ocr_res.match_score:.1f}点 / 75点未満）: "
@@ -116,53 +120,55 @@ def _render_manual_review_notice() -> None:
     )
 
 
-def _clear_voucher_form_state(form_ver: int) -> None:
+def _clear_voucher_form_state(form_ver: int, prefill_ver: int) -> None:
     """Reset voucher widget keys and bump form version counter after commit."""
     for key in (
         f"journal_file_uploader_{form_ver}",
-        f"tx_header_date_{form_ver}",
-        f"tx_header_abs_choice_{form_ver}",
-        f"tx_header_desc_{form_ver}",
-        f"tx_header_cp_{form_ver}",
-        f"tx_header_inv_{form_ver}",
-        f"journal_voucher_lines_editor_{form_ver}",
+        f"tx_header_date_{form_ver}_{prefill_ver}",
+        f"tx_header_abs_choice_{form_ver}_{prefill_ver}",
+        f"tx_header_desc_{form_ver}_{prefill_ver}",
+        f"tx_header_cp_{form_ver}_{prefill_ver}",
+        f"tx_header_inv_{form_ver}_{prefill_ver}",
+        f"journal_voucher_lines_editor_{form_ver}_{prefill_ver}",
     ):
         st.session_state.pop(key, None)
     st.session_state["ocr_result"] = None
     st.session_state["ocr_bytes"] = None
     st.session_state["ocr_filename"] = None
     st.session_state["journal_entry_form_version"] = form_ver + 1
+    st.session_state["voucher_prefill_version"] = 0
     st.session_state["journal_tx_submitting"] = False
 
 
 def _render_voucher_header(
-    form_ver: int, ocr: Any, abstract_options: list[str]
+    form_ver: int, prefill_ver: int, ocr: Any, abstract_options: list[str]
 ) -> tuple[date, str, str, str]:
     """Render voucher metadata header inputs and return normalized widget values."""
     ocr_date = resolve_ocr_date(ocr)
+    suffix = f"{form_ver}_{prefill_ver}"
     col_h1, col_h2, col_h3, col_h4 = st.columns([2, 3, 3, 2])
     with col_h1:
         tx_date = st.date_input(
-            "取引日", value=ocr_date, key=f"tx_header_date_{form_ver}"
+            "取引日", value=ocr_date, key=f"tx_header_date_{suffix}"
         )
     with col_h2:
         abs_choice = st.selectbox(
             "よく使う摘要から選ぶ",
             abstract_options,
-            key=f"tx_header_abs_choice_{form_ver}",
+            key=f"tx_header_abs_choice_{suffix}",
         )
         tx_desc = st.text_input(
             "伝票摘要 (取引内容)",
             value=abs_choice
             if abs_choice
             else (ocr.description if ocr and ocr.description else ""),
-            key=f"tx_header_desc_{form_ver}",
+            key=f"tx_header_desc_{suffix}",
         )
     with col_h3:
         tx_cp = st.text_input(
             "取引先",
             value=ocr.merchant_name if ocr and ocr.merchant_name else "",
-            key=f"tx_header_cp_{form_ver}",
+            key=f"tx_header_cp_{suffix}",
         )
     with col_h4:
         tx_inv = st.text_input(
@@ -170,13 +176,14 @@ def _render_voucher_header(
             value=ocr.invoice_registration_number
             if ocr and ocr.invoice_registration_number
             else "",
-            key=f"tx_header_inv_{form_ver}",
+            key=f"tx_header_inv_{suffix}",
         )
     return tx_date, tx_desc, tx_cp, tx_inv
 
 
 def _render_voucher_lines_editor(
     form_ver: int,
+    prefill_ver: int,
     ocr: Any,
     account_labels: list[str],
     account_code_to_id: dict[str, int | None],
@@ -197,7 +204,6 @@ def _render_voucher_lines_editor(
         "credit_amount": st.column_config.NumberColumn(
             "貸方金額 (¥)", min_value=0, step=1000, required=True
         ),
-        "line_desc": st.column_config.TextColumn("行摘要"),
     }
 
     st.markdown("##### 【 振替伝票 明細行 】")
@@ -207,13 +213,17 @@ def _render_voucher_lines_editor(
         num_rows="dynamic",
         width="stretch",
         hide_index=True,
-        key=f"journal_voucher_lines_editor_{form_ver}",
+        key=f"journal_voucher_lines_editor_{form_ver}_{prefill_ver}",
     )
+
+    line_errors = validate_voucher_editor_lines(edited_lines_df, account_code_to_id)
+    if line_errors:
+        st.warning("\n".join(line_errors))
 
     tx_lines = parse_voucher_editor_lines(edited_lines_df, account_code_to_id)
     total_debit = sum(line.debit for line in tx_lines)
     total_credit = sum(line.credit for line in tx_lines)
-    is_balanced = total_debit == total_credit > 0
+    is_balanced = (not line_errors) and (total_debit == total_credit > 0)
 
     render_balance_metrics(total_debit, total_credit)
     return tx_lines, is_balanced
@@ -221,6 +231,7 @@ def _render_voucher_lines_editor(
 
 def _submit_voucher_transaction(
     form_ver: int,
+    prefill_ver: int,
     tx_date: date,
     tx_desc: str,
     tx_cp: str,
@@ -245,7 +256,7 @@ def _submit_voucher_transaction(
                 else s.add_journal_entry(new_tx)
             ),
         )
-        _clear_voucher_form_state(form_ver)
+        _clear_voucher_form_state(form_ver, prefill_ver)
         st.toast("仕訳が正常に登録されました", icon=":material/check_circle:")
         # Full-app rerun ensures the General Journal history fragment reflects the newly committed entry.
         st.rerun()
@@ -256,6 +267,7 @@ def _submit_voucher_transaction(
 
 def _render_voucher_entry_step(
     form_ver: int,
+    prefill_ver: int,
     uploaded_file: Any,
     account_labels: list[str],
     account_code_to_id: dict[str, int | None],
@@ -272,10 +284,15 @@ def _render_voucher_entry_step(
         _render_manual_review_notice()
 
     tx_date, tx_desc, tx_cp, tx_inv = _render_voucher_header(
-        form_ver, ocr, abstract_options
+        form_ver, prefill_ver, ocr, abstract_options
     )
     tx_lines, is_balanced = _render_voucher_lines_editor(
-        form_ver, ocr, account_labels, account_code_to_id, account_id_to_label
+        form_ver,
+        prefill_ver,
+        ocr,
+        account_labels,
+        account_code_to_id,
+        account_id_to_label,
     )
 
     active_evidence_bytes = (
@@ -296,13 +313,14 @@ def _render_voucher_entry_step(
             icon=":material/check:",
             width="content",
             disabled=(not is_balanced) or is_submitting,
-            key=f"btn_submit_tx_{form_ver}",
+            key=f"btn_submit_tx_{form_ver}_{prefill_ver}",
         )
 
     if do_submit_tx and not is_submitting:
         st.session_state["journal_tx_submitting"] = True
         _submit_voucher_transaction(
             form_ver,
+            prefill_ver,
             tx_date,
             tx_desc,
             tx_cp,
@@ -322,9 +340,11 @@ def render_journal_entry_section(
 ) -> None:
     """Render fragment-scoped OCR upload and double-entry voucher form."""
     form_ver = int(st.session_state.get("journal_entry_form_version", 0))
+    prefill_ver = int(st.session_state.get("voucher_prefill_version", 0))
     uploaded_file = _render_ocr_upload_step(form_ver)
     _render_voucher_entry_step(
         form_ver,
+        prefill_ver,
         uploaded_file,
         account_labels,
         account_code_to_id,

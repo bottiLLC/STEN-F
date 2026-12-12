@@ -15,6 +15,8 @@ from app.domain_contracts import (
     TransactionLine,
     TrialBalanceRow,
     compute_next_fiscal_year_dates,
+    identify_cancelled_transaction_ids,
+    is_red_slip_transaction,
 )
 
 _EXPENSE_TYPES: Final[frozenset[AccountType]] = frozenset(
@@ -127,13 +129,19 @@ class FiscalYearService:
         self.journal_service = journal_service
 
     async def _resolve_or_create_next_fiscal_year(
-        self, current_fy: FiscalYear, next_fy_name: str | None
+        self,
+        current_fy: FiscalYear,
+        next_fy_name: str | None,
+        *,
+        auto_commit: bool = False,
     ) -> FiscalYear:
         """Resolve existing open succeeding fiscal year or create a new one."""
         next_start, next_end = compute_next_fiscal_year_dates(current_fy.end_date)
         all_fys = await self.master_service.get_fiscal_years()
         next_period = (current_fy.period_number or 0) + 1
-        next_fy = next((f for f in all_fys if f.period_number == next_period), None)
+        next_fy = next((f for f in all_fys if f.start_date == next_start), None)
+        if next_fy is None and current_fy.period_number is not None:
+            next_fy = next((f for f in all_fys if f.period_number == next_period), None)
 
         if next_fy:
             if next_fy.status != "OPEN":
@@ -141,10 +149,13 @@ class FiscalYearService:
                     f"次期会計年度「{next_fy.name}」が既にクローズされているため繰り越しできません。"
                 )
             existing_next_entries = await self.journal_service.get_entries(
-                start_date=next_fy.start_date, end_date=next_fy.start_date
+                start_date=next_fy.start_date, end_date=next_fy.end_date
             )
+            cancelled_ids = identify_cancelled_transaction_ids(existing_next_entries)
             if any(
                 tx.description in ("前期繰越", "期首残高")
+                and tx.id not in cancelled_ids
+                and not is_red_slip_transaction(tx)
                 for tx in existing_next_entries
             ):
                 raise ValueError(
@@ -159,7 +170,8 @@ class FiscalYearService:
                 end_date=next_end,
                 status="OPEN",
                 period_number=next_period,
-            )
+            ),
+            auto_commit=auto_commit,
         )
 
     async def close_fiscal_year(
@@ -188,7 +200,7 @@ class FiscalYearService:
         # Validate rollover feasibility before creating or mutating succeeding fiscal year records
         lines = _build_rollover_lines(tb_rows, net_income)
         next_fy = await self._resolve_or_create_next_fiscal_year(
-            current_fy, next_fy_name
+            current_fy, next_fy_name, auto_commit=False
         )
 
         if lines:
@@ -197,8 +209,10 @@ class FiscalYearService:
                     occurred_at=next_fy.start_date,
                     description="前期繰越",
                     lines=lines,
-                )
+                ),
+                auto_commit=False,
             )
         current_fy.status = "CLOSED"
-        await self.master_service.save_fiscal_year(current_fy)
+        await self.master_service.save_fiscal_year(current_fy, auto_commit=False)
+        await self.journal_service.repository.commit()
         return next_fy

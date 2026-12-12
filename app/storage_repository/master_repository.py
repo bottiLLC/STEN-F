@@ -167,11 +167,14 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         row = await self._get_by_id(FiscalYearTable, fy_id)
         return FiscalYear.model_validate(row) if row else None
 
-    async def save_fiscal_year(self, fy: FiscalYear) -> FiscalYear:
+    async def save_fiscal_year(
+        self, fy: FiscalYear, *, auto_commit: bool = True
+    ) -> FiscalYear:
         """Save or update fiscal year boundary.
 
         Args:
             fy: FiscalYear domain model.
+            auto_commit: Whether to commit immediately or flush within an active unit of work.
 
         Returns:
             Persisted FiscalYear instance.
@@ -179,7 +182,12 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         row = (await self._get_by_id(FiscalYearTable, fy.id)) or FiscalYearTable()
         row.name, row.start_date, row.end_date = fy.name, fy.start_date, fy.end_date
         row.status, row.period_number = fy.status, fy.period_number
-        return FiscalYear.model_validate(await self._save_and_refresh(row))
+        if auto_commit:
+            return FiscalYear.model_validate(await self._save_and_refresh(row))
+        self.session.add(row)
+        await self.session.flush()
+        await self.session.refresh(row)
+        return FiscalYear.model_validate(row)
 
     async def delete_fiscal_year(self, fy_id: int) -> bool:
         """Delete fiscal year by identifier.
@@ -227,6 +235,34 @@ class SQLAlchemyMasterRepository(IMasterRepository):
             True if deleted, False otherwise.
         """
         return await self._delete_by_id(AccountTable, account_id)
+
+    async def has_account_references(self, account_id: int) -> bool:
+        """Check whether account ID is referenced by abstracts or counterparties.
+
+        Args:
+            account_id: Target account ID.
+
+        Returns:
+            True if referenced by any abstract or counterparty, False otherwise.
+        """
+        abs_res = await self.session.execute(
+            select(AbstractTable.id)
+            .where(AbstractTable.account_id == account_id)
+            .limit(1)
+        )
+        if abs_res.scalar_one_or_none() is not None:
+            return True
+        cp_res = await self.session.execute(
+            select(CounterpartyTable.id)
+            .where(
+                or_(
+                    CounterpartyTable.debit_account_id == account_id,
+                    CounterpartyTable.credit_account_id == account_id,
+                )
+            )
+            .limit(1)
+        )
+        return cp_res.scalar_one_or_none() is not None
 
     async def get_abstracts(self) -> list[Abstract]:
         """Fetch all predefined abstracts with linked account names.
@@ -279,6 +315,7 @@ class SQLAlchemyMasterRepository(IMasterRepository):
             Persisted Counterparty instance.
         """
         row = await self._get_by_id(CounterpartyTable, cp.id)
+        is_collision_merge = False
         if not row and cp.invoice_number:
             res = await self.session.execute(
                 select(CounterpartyTable).where(
@@ -286,21 +323,42 @@ class SQLAlchemyMasterRepository(IMasterRepository):
                 )
             )
             row = res.scalar_one_or_none()
+            is_collision_merge = row is not None
         if not row and cp.name:
             res = await self.session.execute(
                 select(CounterpartyTable).where(CounterpartyTable.name == cp.name)
             )
             row = res.scalar_one_or_none()
+            is_collision_merge = row is not None
 
         row = row or CounterpartyTable()
-        row.name, row.name_kana = cp.name, cp.name_kana
-        row.trade_name = cp.trade_name
-        row.invoice_number = cp.invoice_number or None
-        row.debit_account_id = getattr(cp, "debit_account_id", None)
-        row.credit_account_id = getattr(cp, "credit_account_id", None)
-        row.description_template = getattr(cp, "description_template", None)
-        row.tel = getattr(cp, "tel", None)
-        row.tax_rate = getattr(cp, "tax_rate", None)
+        row.name = cp.name
+        if is_collision_merge:
+            if cp.name_kana is not None:
+                row.name_kana = cp.name_kana
+            if cp.trade_name is not None:
+                row.trade_name = cp.trade_name
+            if cp.invoice_number is not None:
+                row.invoice_number = cp.invoice_number
+            if cp.debit_account_id is not None:
+                row.debit_account_id = cp.debit_account_id
+            if cp.credit_account_id is not None:
+                row.credit_account_id = cp.credit_account_id
+            if cp.description_template is not None:
+                row.description_template = cp.description_template
+            if cp.tel is not None:
+                row.tel = cp.tel
+            if cp.tax_rate is not None:
+                row.tax_rate = cp.tax_rate
+        else:
+            row.name_kana = cp.name_kana
+            row.trade_name = cp.trade_name
+            row.invoice_number = cp.invoice_number or None
+            row.debit_account_id = getattr(cp, "debit_account_id", None)
+            row.credit_account_id = getattr(cp, "credit_account_id", None)
+            row.description_template = getattr(cp, "description_template", None)
+            row.tel = getattr(cp, "tel", None)
+            row.tax_rate = getattr(cp, "tax_rate", None)
         return Counterparty.model_validate(await self._save_and_refresh(row))
 
     async def get_counterparties(self) -> list[Counterparty]:

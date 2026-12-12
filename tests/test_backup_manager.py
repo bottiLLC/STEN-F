@@ -540,3 +540,45 @@ def test_run_backup_excludes_nested_backup_dir_and_prevents_recursive_bloat(
         assert not any("old_backup.zip" in name for name in archived_files)
         # Verify backup_config.json is EXCLUDED
         assert "backup_config.json" not in archived_files
+
+
+def test_run_backup_snapshots_live_wal_sqlite_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify C-2: run_backup uses sqlite3.Connection.backup() for live WAL-mode DBs."""
+    import sqlite3
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "sten_f.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
+    conn.execute("INSERT INTO t (val) VALUES ('uncheckpointed_wal_row')")
+    conn.commit()
+
+    backup_dir = tmp_path / "backups"
+    monkeypatch.setattr(backup_manager, "_CONFIG_FILE", data_dir / "backup_config.json")
+    monkeypatch.setattr(backup_manager, "get_backup_dir", lambda: backup_dir)
+
+    try:
+        res = run_backup(app_name="waltest", source_dir=str(data_dir))
+    finally:
+        conn.close()
+
+    assert res["success"] is True
+    dest_path = Path(str(res["destination"]))
+    extracted_db = tmp_path / "extracted.db"
+    with zipfile.ZipFile(dest_path, "r") as zf:
+        assert "sten_f.db-wal" not in zf.namelist()
+        extracted_db.write_bytes(zf.read("sten_f.db"))
+
+    check_conn = sqlite3.connect(str(extracted_db))
+    try:
+        integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
+        rows = check_conn.execute("SELECT val FROM t").fetchall()
+    finally:
+        check_conn.close()
+
+    assert integrity == "ok"
+    assert rows == [("uncheckpointed_wal_row",)]

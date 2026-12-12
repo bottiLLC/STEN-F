@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import Counter
 import datetime as _dt
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -203,7 +204,7 @@ _RAW_ACCOUNTS: Final[tuple[tuple[str, str, AccountType, str], ...]] = (
     ("3110", "資本金", AccountType.EQUITY, "出資者から払い込まれた資金"),
     ("3120", "繰越利益剰余金", AccountType.EQUITY, "過年度からの累積利益"),
     ("4110", "売上高", AccountType.REVENUE, "本業のサービス・商品販売収入"),
-    ("4120", "雑収入", AccountType.REVENUE, "本業に付随する少額の収入"),
+    ("4120", "その他売上高", AccountType.REVENUE, "本業に付随する少額の収入"),
     ("5110", "仕入高", AccountType.COST_OF_SALES, "販売商品の仕入費用"),
     ("5120", "外注費", AccountType.COST_OF_SALES, "外部への業務委託費用"),
     ("6110", "役員報酬", AccountType.SGA, "役員に対する報酬"),
@@ -381,17 +382,21 @@ class TransactionLine(BaseModel):
 
     @model_validator(mode="after")
     def validate_single_side(self) -> TransactionLine:
-        """Enforce Single-Side Line Constraint under Rule 6.
+        """Enforce Single-Side Line and Non-Zero Posting Constraints under Rules 2 & 6.
 
         Returns:
             Validated TransactionLine instance.
 
         Raises:
-            ValueError: If both debit and credit amounts are positive simultaneously.
+            ValueError: If both debit and credit amounts are positive, or both are zero.
         """
         if self.debit > 0 and self.credit > 0:
             raise ValueError(
                 "1つの明細行に借方金額と貸方金額の両方を設定することはできません。"
+            )
+        if self.debit == 0 and self.credit == 0:
+            raise ValueError(
+                "1つの明細行に借方金額または貸方金額のいずれか（1円以上）を設定してください。"
             )
         return self
 
@@ -466,6 +471,10 @@ class Transaction(BaseModel):
         if total_debit != total_credit:
             raise ValueError(
                 f"Unbalanced Transaction: Debit({total_debit}) != Credit({total_credit})"
+            )
+        if total_debit <= 0:
+            raise ValueError(
+                "Invalid Transaction: Total debit and credit must be greater than 0"
             )
         return self
 
@@ -698,7 +707,9 @@ class IMasterRepository(ABC):
         ...
 
     @abstractmethod
-    async def save_fiscal_year(self, fy: FiscalYear) -> FiscalYear:
+    async def save_fiscal_year(
+        self, fy: FiscalYear, *, auto_commit: bool = True
+    ) -> FiscalYear:
         """Persist or update fiscal year."""
         ...
 
@@ -740,6 +751,11 @@ class IMasterRepository(ABC):
     @abstractmethod
     async def delete_account(self, account_id: int) -> bool:
         """Delete account by ID."""
+        ...
+
+    @abstractmethod
+    async def has_account_references(self, account_id: int) -> bool:
+        """Check whether account ID is referenced by abstracts or counterparties."""
         ...
 
     @abstractmethod
@@ -869,6 +885,13 @@ def is_red_slip_transaction(tx: Transaction) -> bool:
     )
 
 
+def _is_inverted_lines(orig: Transaction, rev: Transaction) -> bool:
+    """Return True when rev lines are the exact debit/credit inversion of orig lines."""
+    orig_sig = Counter((ln.account_id, ln.debit, ln.credit) for ln in orig.lines)
+    rev_sig = Counter((ln.account_id, ln.credit, ln.debit) for ln in rev.lines)
+    return orig_sig == rev_sig
+
+
 def identify_cancelled_transaction_ids(transactions: list[Transaction]) -> set[int]:
     """Identify original transaction IDs cancelled by reversing entries, including legacy rows."""
     cancelled_orig_ids: set[int] = {
@@ -876,6 +899,12 @@ def identify_cancelled_transaction_ids(transactions: list[Transaction]) -> set[i
         for tx in transactions
         if tx.reversed_transaction_id is not None
     }
+
+    sorted_cands = sorted(
+        (c for c in transactions if c.id is not None),
+        key=lambda c: c.id or 0,
+        reverse=True,
+    )
 
     for tx in transactions:
         if (
@@ -888,7 +917,7 @@ def identify_cancelled_transaction_ids(transactions: list[Transaction]) -> set[i
                 if "]" in tx.description
                 else ""
             )
-            for cand in transactions:
+            for cand in sorted_cands:
                 if (
                     cand.id is not None
                     and tx.id is not None
@@ -896,6 +925,7 @@ def identify_cancelled_transaction_ids(transactions: list[Transaction]) -> set[i
                     and cand.id not in cancelled_orig_ids
                     and not is_red_slip_transaction(cand)
                     and (cand.description or "").strip() == target_desc
+                    and _is_inverted_lines(cand, tx)
                 ):
                     cancelled_orig_ids.add(cand.id)
                     break

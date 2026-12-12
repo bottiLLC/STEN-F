@@ -12,6 +12,7 @@ from app.application_services.master_service import MasterService
 from app.core_foundation import log, normalize_amount
 from app.domain_contracts import (
     Counterparty,
+    FiscalYear,
     ILedgerRepository,
     IMasterRepository,
     Transaction,
@@ -58,11 +59,16 @@ class JournalService:
             async with container.master_service_scope() as ms:
                 yield ms
 
-    async def _validate_transaction_date(self, transaction_date: date) -> None:
-        """Validate transaction date falls within an open fiscal year.
+    async def _resolve_open_fiscal_year_for_date(
+        self, transaction_date: date
+    ) -> FiscalYear:
+        """Resolve active OPEN fiscal year containing transaction_date.
 
         Args:
             transaction_date: Transaction date to validate.
+
+        Returns:
+            Matching OPEN FiscalYear instance.
 
         Raises:
             ValueError: If no open fiscal period exists or date is out of range.
@@ -73,7 +79,11 @@ class JournalService:
         if not open_fys:
             raise ValueError("現在「OPEN」ステータスの会計年度が存在しません。")
 
-        if not any(fy.start_date <= transaction_date <= fy.end_date for fy in open_fys):
+        matching = next(
+            (fy for fy in open_fys if fy.start_date <= transaction_date <= fy.end_date),
+            None,
+        )
+        if matching is None:
             periods = ", ".join(
                 f"{fy.start_date.strftime('%Y/%m/%d')}〜{fy.end_date.strftime('%Y/%m/%d')}"
                 for fy in open_fys
@@ -81,12 +91,27 @@ class JournalService:
             raise ValueError(
                 f"指定された日付は、現在「OPEN」な会計年度の範囲外です。\n(入力可能範囲: {periods})"
             )
+        return matching
 
-    async def add_journal_entry(self, transaction: Transaction) -> int:
+    async def _validate_transaction_date(self, transaction_date: date) -> None:
+        """Validate transaction date falls within an open fiscal year.
+
+        Args:
+            transaction_date: Transaction date to validate.
+
+        Raises:
+            ValueError: If no open fiscal period exists or date is out of range.
+        """
+        await self._resolve_open_fiscal_year_for_date(transaction_date)
+
+    async def add_journal_entry(
+        self, transaction: Transaction, *, auto_commit: bool = True
+    ) -> int:
         """Validate and record double-entry journal transaction.
 
         Args:
             transaction: Balanced Transaction domain model.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Database primary key ID of created transaction.
@@ -95,15 +120,38 @@ class JournalService:
         if not tx_date:
             raise ValueError("Transaction requires occurred_at or date")
         await self._validate_transaction_date(tx_date)
-        tx_id = await self.repository.add_transaction(transaction)
-        await self.repository.commit()
 
-        if transaction.counterparty:
+        accounts = await self.repository.get_accounts()
+        valid_account_ids = {acc.id for acc in accounts if acc.id is not None}
+        missing_ids = sorted(
+            {
+                ln.account_id
+                for ln in transaction.lines
+                if ln.account_id not in valid_account_ids
+            }
+        )
+        if missing_ids:
+            raise ValueError(
+                f"存在しない勘定科目IDが指定されています: {', '.join(map(str, missing_ids))}"
+            )
+
+        tx_id = await self.repository.add_transaction(transaction)
+        if auto_commit:
+            await self.repository.commit()
+
+        if auto_commit and transaction.counterparty:
             try:
                 async with self._master_scope() as m:
-                    if not await m.get_counterparty_by_keyword(
-                        transaction.counterparty
-                    ):
+                    existing_cps = await m.get_counterparties()
+                    already_exists = any(
+                        cp.name == transaction.counterparty
+                        or (
+                            transaction.invoice_number is not None
+                            and cp.invoice_number == transaction.invoice_number
+                        )
+                        for cp in existing_cps
+                    )
+                    if not already_exists:
                         d_line = max(
                             transaction.lines, key=lambda ln: ln.debit, default=None
                         )
@@ -113,6 +161,7 @@ class JournalService:
                         await m.save_counterparty(
                             Counterparty(
                                 name=transaction.counterparty,
+                                invoice_number=transaction.invoice_number,
                                 debit_account_id=d_line.account_id
                                 if d_line and d_line.debit > 0
                                 else None,
@@ -145,28 +194,43 @@ class JournalService:
         Raises:
             ValueError: If no non-zero amounts provided or already registered.
         """
+        target_fy = await self._resolve_open_fiscal_year_for_date(opening_date)
         existing_entries = await self.get_entries(
-            start_date=opening_date, end_date=opening_date
+            start_date=target_fy.start_date, end_date=target_fy.end_date
         )
-        if any(tx.description in ("期首残高", "前期繰越") for tx in existing_entries):
+        cancelled_ids = identify_cancelled_transaction_ids(existing_entries)
+        if any(
+            tx.description in ("期首残高", "前期繰越")
+            and tx.id not in cancelled_ids
+            and not is_red_slip_transaction(tx)
+            for tx in existing_entries
+        ):
             raise ValueError(
                 "指定日の会計年度には既に「期首残高」または「前期繰越」が登録されています。"
                 "訂正が必要な場合は、過去仕訳に対し赤伝（反対仕訳）を起票してください。"
             )
 
-        lines = [
-            TransactionLine(
-                account_id=int(acc_id), debit=normalize_amount(val), credit=0
-            )
-            for acc_id, val in debit_balances.items()
-            if normalize_amount(val) > 0
-        ] + [
-            TransactionLine(
-                account_id=int(acc_id), debit=0, credit=normalize_amount(val)
-            )
-            for acc_id, val in credit_balances.items()
-            if normalize_amount(val) > 0
-        ]
+        lines: list[TransactionLine] = []
+        for acc_id, val in debit_balances.items():
+            amt = normalize_amount(val)
+            if amt > 0:
+                lines.append(
+                    TransactionLine(account_id=int(acc_id), debit=amt, credit=0)
+                )
+            elif amt < 0:
+                lines.append(
+                    TransactionLine(account_id=int(acc_id), debit=0, credit=abs(amt))
+                )
+        for acc_id, val in credit_balances.items():
+            amt = normalize_amount(val)
+            if amt > 0:
+                lines.append(
+                    TransactionLine(account_id=int(acc_id), debit=0, credit=amt)
+                )
+            elif amt < 0:
+                lines.append(
+                    TransactionLine(account_id=int(acc_id), debit=abs(amt), credit=0)
+                )
         if not lines:
             raise ValueError("入力された金額がありません。")
         return await self.add_journal_entry(
@@ -206,10 +270,17 @@ class JournalService:
                 f"仕訳ID {transaction_id} は既に取消（赤伝）処理済みです。"
             )
 
-        target_date = cancel_date or orig.occurred_at or orig.date
-        if not target_date:
+        orig_date = orig.occurred_at or orig.date
+        if not orig_date:
             raise ValueError("Transaction requires occurred_at or date")
-        await self._validate_transaction_date(target_date)
+        orig_fy = await self._resolve_open_fiscal_year_for_date(orig_date)
+
+        target_date = cancel_date or orig_date
+        target_fy = await self._resolve_open_fiscal_year_for_date(target_date)
+        if target_fy.id != orig_fy.id:
+            raise ValueError(
+                "取消仕訳（赤伝）の日付は、元仕訳と同一の進行中会計年度内である必要があります。"
+            )
 
         rev_id = await self.repository.reverse_transaction(
             original_tx_id=transaction_id,

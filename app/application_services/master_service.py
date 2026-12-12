@@ -8,6 +8,7 @@ from typing import Final
 from app.domain_contracts import (
     Abstract,
     Account,
+    AccountType,
     Corporation,
     Counterparty,
     FiscalYear,
@@ -126,17 +127,20 @@ class MasterService:
         """
         return await self.repository.get_fiscal_year(fy_id)
 
-    async def save_fiscal_year(self, fy: FiscalYear) -> FiscalYear:
+    async def save_fiscal_year(
+        self, fy: FiscalYear, *, auto_commit: bool = True
+    ) -> FiscalYear:
         """Save fiscal year period boundary with non-overlapping period validation.
 
         Args:
             fy: FiscalYear domain model.
+            auto_commit: Whether to commit immediately or flush within an active unit of work.
 
         Returns:
             Persisted FiscalYear instance.
 
         Raises:
-            ValueError: If the period boundaries overlap with an existing fiscal year.
+            ValueError: If boundaries overlap or existing entries would be orphaned.
         """
         existing = await self.repository.get_fiscal_years()
         for ex in existing:
@@ -146,7 +150,28 @@ class MasterService:
                 raise ValueError(
                     f"会計年度の期間が既存の年度「{ex.name}」({ex.start_date}〜{ex.end_date}) と重複しています。"
                 )
-        return await self.repository.save_fiscal_year(fy)
+        if fy.id is not None and self.ledger_repository is not None:
+            old_fy = await self.repository.get_fiscal_year(fy.id)
+            if old_fy is not None and (
+                old_fy.start_date != fy.start_date or old_fy.end_date != fy.end_date
+            ):
+                old_txs = await self.ledger_repository.get_transactions(
+                    start_date=old_fy.start_date,
+                    end_date=old_fy.end_date,
+                    include_deleted=True,
+                )
+                if any(
+                    (tx.occurred_at or tx.date) is not None
+                    and (
+                        (tx.occurred_at or tx.date) < fy.start_date  # type: ignore[operator]
+                        or (tx.occurred_at or tx.date) > fy.end_date  # type: ignore[operator]
+                    )
+                    for tx in old_txs
+                ):
+                    raise ValueError(
+                        "既存の仕訳が変更後の会計年度期間外になるため、期間を変更できません。"
+                    )
+        return await self.repository.save_fiscal_year(fy, auto_commit=auto_commit)
 
     async def delete_fiscal_year(self, fy_id: int) -> None:
         """Remove unused open fiscal year record.
@@ -180,7 +205,7 @@ class MasterService:
         return await self.repository.get_accounts()
 
     async def save_account(self, account: Account) -> Account:
-        """Save account definition enforcing unique account code.
+        """Save account definition enforcing unique code and referential type immutability.
 
         Args:
             account: Account domain model.
@@ -189,29 +214,58 @@ class MasterService:
             Persisted Account instance.
 
         Raises:
-            ValueError: If an account with the same code already exists.
+            ValueError: If code collides, retained earnings is reclassified, or used account type changes.
         """
         existing = await self.repository.get_accounts()
         if any(a.code == account.code and a.id != account.id for a in existing):
             raise ValueError(
                 f"勘定科目コード '{account.code}' は既に使用されています。"
             )
+        if account.id is not None:
+            prev = next((a for a in existing if a.id == account.id), None)
+            if prev is not None:
+                if (
+                    prev.code == "3120" or prev.name == "繰越利益剰余金"
+                ) and account.type != AccountType.EQUITY:
+                    raise ValueError(
+                        "「繰越利益剰余金」の勘定区分は純資産から変更できません。"
+                    )
+                if (
+                    prev.type != account.type
+                    and self.ledger_repository is not None
+                    and await self.ledger_repository.has_transactions_for_account(
+                        account.id
+                    )
+                ):
+                    raise ValueError(
+                        "仕訳で使用されている勘定科目の勘定区分は変更できません。"
+                    )
         return await self.repository.save_account(account)
 
     async def delete_account(self, account_id: int) -> None:
-        """Delete unused account with transaction usage check.
+        """Delete unused account with system-account, transaction, and master reference checks.
 
         Args:
             account_id: Target account identifier.
 
         Raises:
-            ValueError: If account has associated transactions.
+            ValueError: If account is protected, used in transactions, or referenced by masters.
         """
+        accounts = await self.repository.get_accounts()
+        target = next((a for a in accounts if a.id == account_id), None)
+        if target is not None and (
+            target.code == "3120" or target.name == "繰越利益剰余金"
+        ):
+            raise ValueError("システム必須科目「繰越利益剰余金」は削除できません。")
         if (
             self.ledger_repository
             and await self.ledger_repository.has_transactions_for_account(account_id)
         ):
             raise ValueError("この勘定科目は仕訳で使用されているため削除できません。")
+        if await self.repository.has_account_references(account_id):
+            raise ValueError(
+                "この勘定科目は摘要または取引先マスタで参照されているため削除できません。"
+            )
         await self.repository.delete_account(account_id)
 
     async def get_abstracts(self) -> list[Abstract]:

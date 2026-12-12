@@ -67,7 +67,7 @@ class LocalFileService:
         self,
         file_bytes: bytes,
         transaction_id: int | None = None,
-        date_obj: date = date.today(),
+        date_obj: date | None = None,
         amount: int = 0,
         corp_name: str = "Unknown",
         extension: str = ".pdf",
@@ -94,9 +94,10 @@ class LocalFileService:
             if transaction_id is not None
             else hashlib.sha256(file_bytes).hexdigest()[:8]
         )
+        target_date = date_obj if date_obj is not None else date.today()
         save_path = (
             self.storage_dir
-            / f"{date_obj.strftime('%Y%m%d')}_{amount}_{_sanitize_file_name(clean_name)}_{suffix_id}{ext}"
+            / f"{target_date.strftime('%Y%m%d')}_{amount}_{_sanitize_file_name(clean_name)}_{suffix_id}{ext}"
         )
         async with aiofiles.open(save_path, "wb") as f:
             await f.write(file_bytes)

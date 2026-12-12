@@ -26,8 +26,8 @@ from app.domain_contracts import Transaction, TransactionLine
 
 @pytest.mark.fuzz
 @given(
-    debit_val=st.integers(min_value=0, max_value=100000000),
-    credit_val=st.integers(min_value=0, max_value=100000000),
+    debit_val=st.integers(min_value=1, max_value=100000000),
+    credit_val=st.integers(min_value=1, max_value=100000000),
 )
 def test_fuzz_transaction_balance_validates_debit_credit_equality(
     debit_val: int, credit_val: int
@@ -61,6 +61,12 @@ def test_fuzz_transaction_balance_validates_debit_credit_equality(
                 description="Fuzz test transaction",
                 lines=lines,
             )
+
+
+def test_zero_yen_line_and_transaction_rejected() -> None:
+    """Verify 0-yen TransactionLine is rejected under Rule 2 Non-Zero Posting Constraint."""
+    with pytest.raises(ValidationError):
+        TransactionLine(account_id=1, debit=0, credit=0)
 
 
 @pytest.mark.fuzz

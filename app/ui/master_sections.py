@@ -18,10 +18,13 @@ from app.core_foundation import (
 )
 from app.domain_contracts import (
     Account,
+    AccountType,
     Corporation,
     FiscalYear,
     SystemSettings,
     compute_next_fiscal_year_dates,
+    identify_cancelled_transaction_ids,
+    is_red_slip_transaction,
     resolve_open_fiscal_year,
 )
 from app.ui.design_system import render_balance_metrics
@@ -228,10 +231,16 @@ def render_opening_balance_section(
 
     fy_start = open_fy.start_date
     existing_open = call_journal(
-        lambda s: s.get_entries(start_date=fy_start, end_date=fy_start)
+        lambda s: s.get_entries(
+            start_date=open_fy.start_date, end_date=open_fy.end_date
+        )
     )
+    cancelled_ids = identify_cancelled_transaction_ids(existing_open)
     has_opening_entry = any(
-        tx.description in ("期首残高", "前期繰越") for tx in existing_open
+        tx.description in ("期首残高", "前期繰越")
+        and tx.id not in cancelled_ids
+        and not is_red_slip_transaction(tx)
+        for tx in existing_open
     )
     if has_opening_entry:
         st.info(
@@ -261,19 +270,32 @@ def render_opening_balance_section(
         with c_r:
             st.markdown("### 【 貸方 : 負債・純資産の部 】")
             for a in credit_accs:
-                v = st.number_input(
-                    f"{a.code}: {a.name}",
-                    min_value=0,
-                    value=0,
-                    step=10000,
-                    disabled=has_opening_entry,
-                    key=f"op_acc_{a.id}",
-                )
+                if a.type == AccountType.EQUITY:
+                    v = st.number_input(
+                        f"{a.code}: {a.name}",
+                        value=0,
+                        step=10000,
+                        disabled=has_opening_entry,
+                        key=f"op_acc_{a.id}",
+                    )
+                else:
+                    v = st.number_input(
+                        f"{a.code}: {a.name}",
+                        min_value=0,
+                        value=0,
+                        step=10000,
+                        disabled=has_opening_entry,
+                        key=f"op_acc_{a.id}",
+                    )
                 if a.id:
                     op_c[str(a.id)] = str(v)
 
-        total_d = sum(int(v) for v in op_d.values())
-        total_c = sum(int(v) for v in op_c.values())
+        total_d = sum(max(int(v), 0) for v in op_d.values()) + sum(
+            abs(min(int(v), 0)) for v in op_c.values()
+        )
+        total_c = sum(max(int(v), 0) for v in op_c.values()) + sum(
+            abs(min(int(v), 0)) for v in op_d.values()
+        )
         diff = total_d - total_c
         st.divider()
         render_balance_metrics(

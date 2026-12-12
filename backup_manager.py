@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
 from typing import Final
 import zipfile
@@ -106,19 +108,43 @@ def run_backup(
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_zip = Path(tmp_dir) / zip_filename
+        snap_root = Path(tmp_dir) / "_sqlite_snap"
+
+        all_files = [p for p in source_path.rglob("*") if p.is_file()]
+        db_sidecars = {
+            Path(f"{p.resolve()}{ext}")
+            for p in all_files
+            if p.suffix.lower() in (".db", ".sqlite3")
+            for ext in ("-wal", "-shm")
+        }
 
         with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for file_path in source_path.rglob("*"):
-                # Exclude directories, backup config file, and backup destination folder
-                if not file_path.is_file():
-                    continue
+            for file_path in all_files:
+                # Exclude backup config file, backup destination folder, and SQLite WAL/SHM sidecars
                 resolved_file = file_path.resolve()
                 if resolved_file == resolved_config_file:
                     continue
                 if resolved_file.is_relative_to(resolved_backup_dir):
                     continue
+                if resolved_file in db_sidecars:
+                    continue
 
-                zipf.write(file_path, file_path.relative_to(source_path))
+                rel_path = file_path.relative_to(source_path)
+                if file_path.suffix.lower() in (".db", ".sqlite3"):
+                    snap_path = snap_root / rel_path
+                    snap_path.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        with (
+                            closing(sqlite3.connect(str(file_path))) as src_conn,
+                            closing(sqlite3.connect(str(snap_path))) as dst_conn,
+                        ):
+                            src_conn.backup(dst_conn)
+                        zipf.write(snap_path, rel_path)
+                        continue
+                    except sqlite3.DatabaseError:
+                        pass
+
+                zipf.write(file_path, rel_path)
 
         # 4. Integrity check (testzip)
         with zipfile.ZipFile(tmp_zip, "r") as zipf:

@@ -271,16 +271,17 @@ def render_journal_history_section(
         account_id_to_label: Mapping from account primary keys to human-readable labels.
     """
     st.subheader("仕訳帳 (General Journal) 一覧・検索・CSV出力")
+    fy_key_suffix = open_fy.id if open_fy and open_fy.id is not None else "none"
     with st.container(horizontal=True, vertical_alignment="bottom"):
         s_date = st.date_input(
             "開始日",
             value=open_fy.start_date if open_fy else date(date.today().year, 1, 1),
-            key="hist_s_date",
+            key=f"hist_s_date_{fy_key_suffix}",
         )
         e_date = st.date_input(
             "終了日",
             value=open_fy.end_date if open_fy else date(date.today().year, 12, 31),
-            key="hist_e_date",
+            key=f"hist_e_date_{fy_key_suffix}",
         )
         evidence_only = st.checkbox(
             "証憑添付ありのみ表示", value=False, key="hist_evidence_only"
@@ -290,6 +291,10 @@ def render_journal_history_section(
             value=True,
             key="hist_exclude_cancelled",
         )
+
+    if s_date > e_date:
+        st.warning("開始日は終了日以前の日付を指定してください。")
+        return
 
     all_txs = call_journal(lambda s: s.get_entries())
     entries, cancelled_orig_ids = filter_journal_entries(

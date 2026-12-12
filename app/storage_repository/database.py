@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 from typing import Final, TypeVar
 
-from sqlalchemy import ForeignKey, Numeric, text
+from sqlalchemy import ForeignKey, Numeric, event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -28,6 +28,22 @@ DATABASE_URL: Final[str] = (
     or f"sqlite+aiosqlite:///{settings.DATA_DIR / settings.DB_NAME}"
 )
 engine: Final[AsyncEngine] = create_async_engine(DATABASE_URL, echo=False)
+
+
+def _enable_sqlite_pragmas(dbapi_conn: object, _conn_record: object) -> None:
+    """Enable SQLite foreign-key enforcement and busy timeout on every connection."""
+    cursor = getattr(dbapi_conn, "cursor", None)
+    if callable(cursor):
+        cur = cursor()
+        try:
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA busy_timeout=5000")
+        finally:
+            cur.close()
+
+
+event.listen(engine.sync_engine, "connect", _enable_sqlite_pragmas)
+
 AsyncSessionLocal: Final[async_sessionmaker[AsyncSession]] = async_sessionmaker(
     bind=engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
 )
@@ -291,6 +307,10 @@ async def init_db(target_engine: AsyncEngine | None = None) -> None:
     """
     migrate_legacy_data_to_data_dir()
     eng = target_engine or engine
+    if target_engine is not None and not event.contains(
+        target_engine.sync_engine, "connect", _enable_sqlite_pragmas
+    ):
+        event.listen(target_engine.sync_engine, "connect", _enable_sqlite_pragmas)
     db_url = str(eng.url) if hasattr(eng, "url") else (settings.DATABASE_URL or "")
     if db_url and "sqlite" in db_url:
         db_path = db_url.split("///")[-1]

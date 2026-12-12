@@ -107,9 +107,12 @@ def _resolve_account_label(
     """Resolve inferred OCR account ID or name fragment to UI selectbox label."""
     if not raw_account_ref:
         return ""
-    val = str(raw_account_ref)
+    val = str(raw_account_ref).strip()
     if val.isdigit():
         return account_id_to_label.get(int(val), "")
+    for lbl in account_labels:
+        if lbl == val or lbl.split(": ", 1)[-1] == val:
+            return lbl
     for lbl in account_labels:
         if val in lbl:
             return lbl
@@ -132,6 +135,40 @@ def resolve_ocr_initial_accounts(
     )
     init_amt = ocr.total_amount_incl_tax or 0
     return d_init, c_init, init_amt
+
+
+def validate_voucher_editor_lines(
+    edited_df: pd.DataFrame,
+    account_code_to_id: dict[str, int | None],
+) -> list[str]:
+    """Detect incomplete voucher editor rows (missing account or zero amount)."""
+    errors: list[str] = []
+    for idx, (_, row) in enumerate(edited_df.iterrows(), start=1):
+        d_val = row.get("debit_amount")
+        c_val = row.get("credit_amount")
+        d_amt = 0 if d_val is None or bool(pd.isna(d_val)) else normalize_amount(d_val)
+        c_amt = 0 if c_val is None or bool(pd.isna(c_val)) else normalize_amount(c_val)
+        d_acc = str(row.get("debit_account") or "").strip()
+        c_acc = str(row.get("credit_account") or "").strip()
+
+        if d_amt > 0 and (not d_acc or account_code_to_id.get(d_acc) is None):
+            errors.append(
+                f"行 {idx}: 借方金額が入力されていますが借方科目が未選択です。"
+            )
+        elif d_acc and d_amt <= 0:
+            errors.append(
+                f"行 {idx}: 借方科目が選択されていますが借方金額が0円以下です。"
+            )
+
+        if c_amt > 0 and (not c_acc or account_code_to_id.get(c_acc) is None):
+            errors.append(
+                f"行 {idx}: 貸方金額が入力されていますが貸方科目が未選択です。"
+            )
+        elif c_acc and c_amt <= 0:
+            errors.append(
+                f"行 {idx}: 貸方科目が選択されていますが貸方金額が0円以下です。"
+            )
+    return errors
 
 
 def parse_voucher_editor_lines(
@@ -194,7 +231,6 @@ def build_voucher_initial_df(
                 "debit_amount": init_amt,
                 "credit_account": c_init,
                 "credit_amount": init_amt,
-                "line_desc": ocr.description if ocr and ocr.description else "",
             }
         ]
     )
