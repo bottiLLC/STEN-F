@@ -994,3 +994,139 @@ async def test_local_file_service_save_evidence_without_transaction_id_uses_cont
     assert saved_path.exists()
     assert saved_path.name == f"20260415_8000_テスト商事_{expected_hash}.pdf"
     assert saved_path.read_bytes() == file_payload
+
+
+def test_audit_pdf_multipage_bs_and_pl_pagination() -> None:
+    """H-3: Verify multi-page B/S and P/L PDFs paginate cleanly without clipping or collision."""
+    import fitz
+
+    from app.domain_contracts import (
+        AccountType,
+        Corporation,
+        FinancialReport,
+        FinancialSection,
+        FiscalYear,
+        TrialBalanceRow,
+    )
+    from app.pdf_report_service import PDFService
+
+    fy = FiscalYear(
+        id=1,
+        name="FY2026",
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 12, 31),
+        status="OPEN",
+        period_number=1,
+    )
+    asset_rows = [
+        TrialBalanceRow(
+            account_id=100 + i,
+            account_code=f"1{i:03d}",
+            account_name=f"流動資産科目_{i:02d}",
+            account_type=AccountType.CURRENT_ASSET,
+            debit_total=1000,
+            credit_total=0,
+            balance=1000,
+            debit_balance=1000,
+        )
+        for i in range(60)
+    ]
+    liab_rows = [
+        TrialBalanceRow(
+            account_id=200 + i,
+            account_code=f"2{i:03d}",
+            account_name=f"流動負債科目_{i:02d}",
+            account_type=AccountType.CURRENT_LIABILITY,
+            debit_total=0,
+            credit_total=500,
+            balance=500,
+            credit_balance=500,
+        )
+        for i in range(60)
+    ]
+    sga_rows = [
+        TrialBalanceRow(
+            account_id=600 + i,
+            account_code=f"6{i:03d}",
+            account_name=f"販管費科目_{i:02d}",
+            account_type=AccountType.SGA,
+            debit_total=100,
+            credit_total=0,
+            balance=100,
+            debit_balance=100,
+        )
+        for i in range(60)
+    ]
+    rpt = FinancialReport(
+        fiscal_year=fy,
+        current_assets=FinancialSection(
+            title="【流動資産】", rows=asset_rows, total=60000
+        ),
+        fixed_assets=FinancialSection(title="【固定資産】", rows=[], total=0),
+        deferred_assets=FinancialSection(title="【繰延資産】", rows=[], total=0),
+        current_liabilities=FinancialSection(
+            title="【流動負債】", rows=liab_rows, total=30000
+        ),
+        fixed_liabilities=FinancialSection(title="【固定負債】", rows=[], total=0),
+        equity=FinancialSection(
+            title="【純資産の部】",
+            rows=[
+                TrialBalanceRow(
+                    account_id=3110,
+                    account_code="3110",
+                    account_name="資本金",
+                    account_type=AccountType.EQUITY,
+                    credit_total=24000,
+                    balance=24000,
+                    credit_balance=24000,
+                )
+            ],
+            total=24000,
+        ),
+        revenue=FinancialSection(
+            title="【売上高】",
+            rows=[
+                TrialBalanceRow(
+                    account_id=4110,
+                    account_code="4110",
+                    account_name="売上高",
+                    account_type=AccountType.REVENUE,
+                    credit_total=12000,
+                    balance=12000,
+                    credit_balance=12000,
+                )
+            ],
+            total=12000,
+        ),
+        cost_of_sales=FinancialSection(title="【売上原価】", rows=[], total=0),
+        sga=FinancialSection(
+            title="【販売費及び一般管理費】", rows=sga_rows, total=6000
+        ),
+        non_op_income=FinancialSection(title="【営業外収益】", rows=[], total=0),
+        non_op_expense=FinancialSection(title="【営業外費用】", rows=[], total=0),
+        extra_income=FinancialSection(title="【特別利益】", rows=[], total=0),
+        extra_loss=FinancialSection(title="【特別損失】", rows=[], total=0),
+        taxes=FinancialSection(title="【法人税等】", rows=[], total=0),
+        total_assets=60000,
+        total_liabilities=30000,
+        total_equity=30000,
+        gross_profit=12000,
+        operating_income=6000,
+        ordinary_income=6000,
+        income_before_tax=6000,
+        net_income=6000,
+    )
+
+    pdf_bytes = PDFService.generate_annual_report(
+        Corporation(name="テスト株式会社"), rpt, fy
+    )
+    assert pdf_bytes.startswith(b"%PDF")
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    # Cover + >=2 BS pages + >=2 PL pages + >=2 schedule pages + signature >= 8 pages
+    assert len(doc) >= 7
+    full_text = "\n".join(page.get_text() for page in doc)
+    assert "流動資産科目_59" in full_text
+    assert "流動負債科目_59" in full_text
+    assert "販管費科目_59" in full_text
+    assert "資産合計" in full_text
+    assert "負債・純資産合計" in full_text

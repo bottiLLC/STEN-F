@@ -296,27 +296,49 @@ def render_accounts_section(accounts: list[Account]) -> None:
         ),
         "description": st.column_config.TextColumn("説明・用途"),
     }
-    acc_name_by_id = {a.id: a.name for a in accounts if a.id is not None}
+    acc_by_id = {a.id: a for a in accounts if a.id is not None}
 
     async def delete_accounts_if_unused(
         ms: MasterService, target_ids: list[int]
     ) -> str | None:
-        blocked_names: list[str] = []
-        valid_ids: list[int] = []
+        protected_names: list[str] = []
+        used_tx_names: list[str] = []
+        referenced_names: list[str] = []
         for acc_id in target_ids:
+            acc = acc_by_id.get(acc_id)
+            label = acc.name if acc is not None else str(acc_id)
+            if acc is not None and (acc.code == "3120" or acc.name == "繰越利益剰余金"):
+                protected_names.append(label)
+                continue
             if (
                 ms.ledger_repository
                 and await ms.ledger_repository.has_transactions_for_account(acc_id)
             ):
-                blocked_names.append(acc_name_by_id.get(acc_id, str(acc_id)))
-            else:
-                valid_ids.append(acc_id)
-        if blocked_names:
-            return (
-                "以下の勘定科目は仕訳データで使用されているため削除できません:\n"
-                + "、".join(blocked_names)
+                used_tx_names.append(label)
+                continue
+            if await ms.repository.has_account_references(acc_id):
+                referenced_names.append(label)
+
+        errors: list[str] = []
+        if protected_names:
+            errors.append(
+                "システム必須科目（繰越利益剰余金）は削除できません: "
+                + "、".join(protected_names)
             )
-        for target_id in valid_ids:
+        if used_tx_names:
+            errors.append(
+                "仕訳データで使用されているため削除できません: "
+                + "、".join(used_tx_names)
+            )
+        if referenced_names:
+            errors.append(
+                "摘要または取引先マスタで参照されているため削除できません: "
+                + "、".join(referenced_names)
+            )
+        if errors:
+            return "\n".join(errors)
+
+        for target_id in target_ids:
             await ms.delete_account(target_id)
         return None
 

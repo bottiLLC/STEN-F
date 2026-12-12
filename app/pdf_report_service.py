@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 import io
+from typing import Literal
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
@@ -104,117 +105,129 @@ def _draw_cover_page(
     c.showPage()
 
 
-def _draw_bs_section(
-    ctx: _PdfPageContext,
+@dataclass(frozen=True, slots=True)
+class _BsLine:
+    """Structured row item for synchronized two-column Balance Sheet pagination."""
+
+    kind: Literal["header", "item", "rule", "subtotal"]
+    label: str = ""
+    amount: int | None = None
+
+
+def _append_bs_section_lines(
+    lines: list[_BsLine],
     sec: FinancialSection,
-    lbl: str,
-    val: int,
-    cy: float,
-) -> float:
-    """Draw one Balance Sheet section block with overflow pagination and return updated Y cursor."""
-    c = ctx.canvas
-    c.setFont(settings.FONT_NAME, 11)
-    is_asset = "負債" not in sec.title and "純資産" not in sec.title
-    xt, xl, xv = (
-        (30 * mm, 35 * mm, 100 * mm) if is_asset else (110 * mm, 115 * mm, 180 * mm)
-    )
-    if cy < 32 * mm:
-        c.showPage()
-        _draw_pdf_header(ctx, "貸借対照表 (続)")
-        cy = ctx.height - 42 * mm
-        c.setFont(settings.FONT_NAME, 11)
-    c.drawString(xt, cy, sec.title)
-    cy -= 8 * mm
-    c.setFont(settings.FONT_NAME, 10)
+    total_label: str,
+    total_val: int,
+) -> None:
+    """Append section header, non-zero items, divider rule, and subtotal line."""
+    lines.append(_BsLine(kind="header", label=sec.title))
     for r in sec.rows:
         if r.balance != 0:
-            if cy < 22 * mm:
-                c.showPage()
-                _draw_pdf_header(ctx, "貸借対照表 (続)")
-                cy = ctx.height - 42 * mm
-                c.setFont(settings.FONT_NAME, 10)
-            c.drawString(xl, cy, r.account_name)
-            c.drawRightString(xv, cy, f"{r.balance:,}")
-            cy -= 5 * mm
-    if cy < 22 * mm:
-        c.showPage()
-        _draw_pdf_header(ctx, "貸借対照表 (続)")
-        cy = ctx.height - 42 * mm
+            lines.append(_BsLine(kind="item", label=r.account_name, amount=r.balance))
+    lines.append(_BsLine(kind="rule"))
+    lines.append(_BsLine(kind="subtotal", label=total_label, amount=total_val))
+
+
+def _draw_bs_column_line(
+    c: canvas.Canvas,
+    line: _BsLine,
+    x_header: float,
+    x_label: float,
+    x_value: float,
+    y: float,
+) -> None:
+    """Render a single structured Balance Sheet row at exact coordinates."""
+    if line.kind == "header":
+        c.setFont(settings.FONT_NAME, 11)
+        c.drawString(x_header, y, line.label)
+    elif line.kind == "rule":
+        c.line(x_label, y + 2 * mm, x_value, y + 2 * mm)
+    else:
         c.setFont(settings.FONT_NAME, 10)
-    cy -= 2 * mm
-    c.line(xl, cy, xv, cy)
-    cy -= 8 * mm
-    c.drawString(xl, cy, lbl)
-    c.drawRightString(xv, cy, f"{val:,}")
-    return float(cy - 10 * mm)
+        c.drawString(x_label, y, line.label)
+        if line.amount is not None:
+            c.drawRightString(x_value, y, f"{line.amount:,}")
 
 
 def _draw_balance_sheet_page(
     ctx: _PdfPageContext,
     rpt: FinancialReport,
 ) -> None:
-    """Render side-by-side Balance Sheet page with aligned liability-equity total."""
+    """Render side-by-side Balance Sheet pages with synchronized column pagination."""
     c = ctx.canvas
-    _draw_pdf_header(ctx, "貸借対照表 (Balance Sheet)")
-    y = ctx.height - 40 * mm
-
-    yl = _draw_bs_section(
-        ctx, rpt.current_assets, "流動資産合計", rpt.current_assets.total, y - 6 * mm
+    left_lines: list[_BsLine] = []
+    _append_bs_section_lines(
+        left_lines, rpt.current_assets, "流動資産合計", rpt.current_assets.total
     )
-    yl = _draw_bs_section(
-        ctx, rpt.fixed_assets, "固定資産合計", rpt.fixed_assets.total, yl
+    _append_bs_section_lines(
+        left_lines, rpt.fixed_assets, "固定資産合計", rpt.fixed_assets.total
     )
     if rpt.deferred_assets.total != 0 or any(
         r.balance != 0 for r in rpt.deferred_assets.rows
     ):
-        yl = _draw_bs_section(
-            ctx, rpt.deferred_assets, "繰延資産合計", rpt.deferred_assets.total, yl
+        _append_bs_section_lines(
+            left_lines, rpt.deferred_assets, "繰延資産合計", rpt.deferred_assets.total
         )
 
-    yr = _draw_bs_section(
-        ctx,
+    right_lines: list[_BsLine] = []
+    _append_bs_section_lines(
+        right_lines,
         rpt.current_liabilities,
         "流動負債合計",
         rpt.current_liabilities.total,
-        y - 6 * mm,
     )
-    yr = _draw_bs_section(
-        ctx, rpt.fixed_liabilities, "固定負債合計", rpt.fixed_liabilities.total, yr
+    _append_bs_section_lines(
+        right_lines, rpt.fixed_liabilities, "固定負債合計", rpt.fixed_liabilities.total
     )
-    c.line(115 * mm, yr + 2, 180 * mm, yr + 2)
-    c.drawString(115 * mm, yr - 6 * mm, "負債合計")
-    c.drawRightString(180 * mm, yr - 6 * mm, f"{rpt.total_liabilities:,}")
-    yr -= 18 * mm
-
-    if yr < 35 * mm:
-        c.showPage()
-        _draw_pdf_header(ctx, "貸借対照表 (続)")
-        yr = ctx.height - 42 * mm
-
-    c.setFont(settings.FONT_NAME, 11)
-    c.drawString(110 * mm, yr, "【純資産の部】")
-    yr -= 6 * mm
-    c.setFont(settings.FONT_NAME, 10)
+    right_lines.append(_BsLine(kind="rule"))
+    right_lines.append(
+        _BsLine(kind="subtotal", label="負債合計", amount=rpt.total_liabilities)
+    )
+    right_lines.append(_BsLine(kind="header", label="【純資産の部】"))
     for r in rpt.equity.rows:
         if r.balance != 0:
-            if yr < 22 * mm:
-                c.showPage()
-                _draw_pdf_header(ctx, "貸借対照表 (続)")
-                yr = ctx.height - 42 * mm
-                c.setFont(settings.FONT_NAME, 10)
-            c.drawString(115 * mm, yr, r.account_name)
-            c.drawRightString(180 * mm, yr, f"{r.balance:,}")
-            yr -= 5 * mm
+            right_lines.append(
+                _BsLine(kind="item", label=r.account_name, amount=r.balance)
+            )
     income_label = "当期純利益" if rpt.net_income >= 0 else "当期純損失"
-    c.drawString(115 * mm, yr, income_label)
-    c.drawRightString(180 * mm, yr, f"{rpt.net_income:,}")
-    yr -= 7 * mm
-    c.line(115 * mm, yr, 180 * mm, yr)
-    c.drawString(115 * mm, yr - 8 * mm, "純資産合計")
-    c.drawRightString(180 * mm, yr - 8 * mm, f"{rpt.total_equity:,}")
+    right_lines.append(_BsLine(kind="item", label=income_label, amount=rpt.net_income))
+    right_lines.append(_BsLine(kind="rule"))
+    right_lines.append(
+        _BsLine(kind="subtotal", label="純資産合計", amount=rpt.total_equity)
+    )
+
+    y_top = ctx.height - 44 * mm
+    row_step = 5.5 * mm
+    rows_per_page = max(1, int((y_top - 28 * mm) // row_step))
+    total_rows = max(len(left_lines), len(right_lines), 1)
+    page_count = (total_rows + rows_per_page - 1) // rows_per_page
+
+    last_page_rows = 0
+    for page_idx in range(page_count):
+        subtitle = "貸借対照表 (Balance Sheet)" if page_idx == 0 else "貸借対照表 (続)"
+        _draw_pdf_header(ctx, subtitle)
+        start = page_idx * rows_per_page
+        end = start + rows_per_page
+        l_slice = left_lines[start:end]
+        r_slice = right_lines[start:end]
+        last_page_rows = max(len(l_slice), len(r_slice))
+
+        for row_idx in range(last_page_rows):
+            cy = y_top - (row_idx * row_step)
+            if row_idx < len(l_slice):
+                _draw_bs_column_line(
+                    c, l_slice[row_idx], 30 * mm, 35 * mm, 100 * mm, cy
+                )
+            if row_idx < len(r_slice):
+                _draw_bs_column_line(
+                    c, r_slice[row_idx], 110 * mm, 115 * mm, 180 * mm, cy
+                )
+        if page_idx < page_count - 1:
+            c.showPage()
 
     # Enforce bottom alignment (equal visual height) between Assets and Liabilities/Equity
-    grand_total_y = min(yl - 6 * mm, yr - 26 * mm)
+    grand_total_y = y_top - (last_page_rows * row_step) - 8 * mm
     if grand_total_y < 20 * mm:
         c.showPage()
         _draw_pdf_header(ctx, "貸借対照表 (続)")
@@ -251,17 +264,19 @@ def _draw_profit_and_loss_pages(
     def draw_pl_sec(sec: FinancialSection) -> None:
         nonlocal y
         active_rows = [r for r in sec.rows if r.balance != 0]
-        sec_height = 5 * mm + (len(active_rows) * 4.2 * mm) + 5.5 * mm
-        ensure_space(sec_height)
+        ensure_space(12 * mm)
 
         c.setFont(settings.FONT_NAME, 10.5)
         c.drawString(xl - 5 * mm, y, sec.title)
         y -= 5 * mm
-        c.setFont(settings.FONT_NAME, 9.5)
         for r in active_rows:
+            ensure_space(5.5 * mm)
+            c.setFont(settings.FONT_NAME, 9.5)
             c.drawString(xl + 5 * mm, y, r.account_name)
             c.drawRightString(xv - 10 * mm, y, f"{r.balance:,}")
             y -= 4.2 * mm
+        ensure_space(7 * mm)
+        c.setFont(settings.FONT_NAME, 9.5)
         c.drawString(
             xl + 5 * mm, y, f"{sec.title.replace('【', '').replace('】', '')} 合計"
         )

@@ -144,6 +144,10 @@ class FiscalYearService:
             next_fy = next((f for f in all_fys if f.period_number == next_period), None)
 
         if next_fy:
+            if next_fy.start_date <= current_fy.end_date:
+                raise ValueError(
+                    f"次期会計年度「{next_fy.name}」の開始日({next_fy.start_date})が当期終了日({current_fy.end_date})以前のため繰り越しできません。"
+                )
             if next_fy.status != "OPEN":
                 raise ValueError(
                     f"次期会計年度「{next_fy.name}」が既にクローズされているため繰り越しできません。"

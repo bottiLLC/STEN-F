@@ -791,3 +791,65 @@ def test_app_version_matches_pyproject() -> None:
     pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     assert app.__version__ == APP_VERSION == data["project"]["version"] == "1.2.1"
+
+
+def test_audit_master_account_batch_delete_prevalidates_protected_accounts() -> None:
+    """H-4: Verify batch account deletion blocks protected 3120 without deleting sibling accounts."""
+    from app.core_foundation import run_async
+    from app.domain_contracts import Account, AccountType
+
+    async def _seed_custom_acc() -> tuple[int, int]:
+        async with DI.get_master_service() as ms:
+            await seed_accounts_with_service(ms.repository)
+            accs = await ms.get_accounts()
+            re_acc = next(a for a in accs if a.code == "3120")
+            custom = await ms.save_account(
+                Account(
+                    code="6999",
+                    name="一括削除保護テスト費",
+                    type=AccountType.SGA,
+                )
+            )
+            assert re_acc.id is not None and custom.id is not None
+            return re_acc.id, custom.id
+
+    re_id, custom_id = run_async(_seed_custom_acc())
+
+    at = AppTest.from_file(
+        str(_REPO_ROOT / "app" / "ui" / "views" / "master_view.py"),
+        default_timeout=15,
+    )
+    at.run()
+    at.segmented_control[0].set_value("勘定科目").run()
+
+    acc_df = at.dataframe[0].value
+    re_idx = acc_df.index[acc_df["id"] == re_id].tolist()[0]
+    custom_idx = acc_df.index[acc_df["id"] == custom_id].tolist()[0]
+
+    current_ver = at.session_state.get("editor_accounts_version", 0)
+    at.session_state[f"editor_accounts_v{current_ver}"] = {
+        "added_rows": [],
+        "edited_rows": {
+            str(re_idx): {"selected": True},
+            str(custom_idx): {"selected": True},
+        },
+        "deleted_rows": [],
+    }
+    at.run()
+
+    del_btn = next(b for b in at.button if b.key == "btn_delete_selected_accounts")
+    del_btn.click().run()
+
+    confirm_btn = next(
+        b for b in at.button if b.key == "btn_delete_selected_accounts_confirm"
+    )
+    confirm_btn.click().run()
+
+    async def _get_acc_ids() -> set[int | None]:
+        async with DI.get_master_service() as ms:
+            return {a.id for a in await ms.get_accounts()}
+
+    acc_ids = run_async(_get_acc_ids())
+    assert re_id in acc_ids
+    assert custom_id in acc_ids
+    assert any("繰越利益剰余金" in str(e.value) for e in at.error)

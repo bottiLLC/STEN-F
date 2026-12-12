@@ -6,11 +6,14 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
 
 from app.application_services.master_service import MasterService
 from app.core_foundation import log, normalize_amount
 from app.domain_contracts import (
+    Account,
+    AccountType,
     Counterparty,
     FiscalYear,
     ILedgerRepository,
@@ -23,6 +26,17 @@ from app.domain_contracts import (
 
 if TYPE_CHECKING:
     from app.external_services import LocalFileService
+
+_BS_ACCOUNT_TYPES: Final[frozenset[AccountType]] = frozenset(
+    {
+        AccountType.CURRENT_ASSET,
+        AccountType.FIXED_ASSET,
+        AccountType.DEFERRED_ASSET,
+        AccountType.CURRENT_LIABILITY,
+        AccountType.FIXED_LIABILITY,
+        AccountType.EQUITY,
+    }
+)
 
 
 class JournalService:
@@ -104,6 +118,21 @@ class JournalService:
         """
         await self._resolve_open_fiscal_year_for_date(transaction_date)
 
+    async def _validate_transaction_accounts(
+        self, transaction: Transaction
+    ) -> dict[int, Account]:
+        """Validate all transaction line account IDs exist in master accounts."""
+        accounts = await self.repository.get_accounts()
+        acc_map = {acc.id: acc for acc in accounts if acc.id is not None}
+        missing_ids = sorted(
+            {ln.account_id for ln in transaction.lines if ln.account_id not in acc_map}
+        )
+        if missing_ids:
+            raise ValueError(
+                f"存在しない勘定科目IDが指定されています: {', '.join(map(str, missing_ids))}"
+            )
+        return acc_map
+
     async def add_journal_entry(
         self, transaction: Transaction, *, auto_commit: bool = True
     ) -> int:
@@ -116,24 +145,15 @@ class JournalService:
         Returns:
             Database primary key ID of created transaction.
         """
+        if transaction.reversed_transaction_id is not None:
+            raise ValueError(
+                "取消仕訳（赤伝）は reverse_journal_entry 経由で起票してください。"
+            )
         tx_date = transaction.occurred_at or transaction.date
         if not tx_date:
             raise ValueError("Transaction requires occurred_at or date")
         await self._validate_transaction_date(tx_date)
-
-        accounts = await self.repository.get_accounts()
-        valid_account_ids = {acc.id for acc in accounts if acc.id is not None}
-        missing_ids = sorted(
-            {
-                ln.account_id
-                for ln in transaction.lines
-                if ln.account_id not in valid_account_ids
-            }
-        )
-        if missing_ids:
-            raise ValueError(
-                f"存在しない勘定科目IDが指定されています: {', '.join(map(str, missing_ids))}"
-            )
+        await self._validate_transaction_accounts(transaction)
 
         tx_id = await self.repository.add_transaction(transaction)
         if auto_commit:
@@ -233,6 +253,14 @@ class JournalService:
                 )
         if not lines:
             raise ValueError("入力された金額がありません。")
+        accounts = await self.repository.get_accounts()
+        acc_map = {a.id: a for a in accounts if a.id is not None}
+        for ln in lines:
+            acc = acc_map.get(ln.account_id)
+            if acc is not None and acc.type not in _BS_ACCOUNT_TYPES:
+                raise ValueError(
+                    f"期首残高には貸借対照表（B/S）科目のみ指定できます: {acc.code} {acc.name}"
+                )
         return await self.add_journal_entry(
             Transaction(occurred_at=opening_date, description="期首残高", lines=lines)
         )
@@ -260,6 +288,10 @@ class JournalService:
         orig = next((t for t in all_txs if t.id == transaction_id), None)
         if not orig:
             raise ValueError(f"仕訳ID {transaction_id} が見つかりません。")
+        if orig.is_deleted:
+            raise ValueError(
+                f"仕訳ID {transaction_id} は論理削除済みのため、取消（赤伝）処理できません。"
+            )
 
         if is_red_slip_transaction(orig):
             raise ValueError("取消仕訳（赤伝）自体を再度取り消すことはできません。")
@@ -341,8 +373,9 @@ class JournalService:
         tx_date = transaction.occurred_at or transaction.date
         if not tx_date:
             raise ValueError("Transaction requires occurred_at or date")
-        # Validate open fiscal period before persisting evidence bytes to avoid orphaned files
+        # Validate open fiscal period and account IDs before persisting evidence bytes to avoid orphaned files
         await self._validate_transaction_date(tx_date)
+        await self._validate_transaction_accounts(transaction)
         path = await file_service.save_evidence_for_transaction(
             file_bytes=file_bytes,
             transaction_id=None,
@@ -352,7 +385,11 @@ class JournalService:
             extension=extension,
         )
         transaction.evidence_path = path
-        return await self.add_journal_entry(transaction)
+        try:
+            return await self.add_journal_entry(transaction)
+        except Exception:
+            Path(path).unlink(missing_ok=True)
+            raise
 
     async def delete_entry(self, transaction_id: int) -> None:
         """Prohibited by Rule 1 (Absolute Immutability). Use reverse_journal_entry."""

@@ -683,3 +683,24 @@ async def test_counterparty_tax_rate_decimal_and_legacy_real_compatibility(
             assert loaded.tax_rate == Decimal("0.10")
     finally:
         await test_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_audit_save_system_settings_preserves_unspecified_backup_path(
+    container: Container,
+) -> None:
+    """M-1: Verify partial SystemSettings update preserves existing backup_path."""
+    from app.domain_contracts import SystemSettings
+
+    async with container.session_scope() as session:
+        repo = SQLAlchemyMasterRepository(session)
+        initial = await repo.get_system_settings()
+        initial.backup_path = "/tmp/preserved_backup"
+        initial.ai_api_key = "old-key"
+        await repo.save_system_settings(initial)
+
+        # Update only ai_api_key without specifying backup_path
+        await repo.save_system_settings(SystemSettings(ai_api_key="new-key"))
+        fetched = await repo.get_system_settings()
+        assert fetched.ai_api_key == "new-key"
+        assert fetched.backup_path == "/tmp/preserved_backup"

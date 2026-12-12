@@ -236,6 +236,9 @@ def _render_reversal_panel(
             rev_id = call_journal(
                 lambda s: s.reverse_journal_entry(target_id, reason=rev_reason)
             )
+            st.session_state["hist_journal_editor_version"] = (
+                int(st.session_state.get("hist_journal_editor_version", 0)) + 1
+            )
             st.toast(
                 f"赤伝を発行しました (新仕訳ID: {rev_id})",
                 icon=":material/check:",
@@ -334,13 +337,14 @@ def render_journal_history_section(
         "貸方金額": st.column_config.NumberColumn("貸方金額", format="¥%d"),
     }
     disabled_cols = [c for c in df_display.columns if c != "選択"]
+    hist_ver = int(st.session_state.get("hist_journal_editor_version", 0))
     edited_df = st.data_editor(
         df_display,
         column_config=col_cfg,
         disabled=disabled_cols,
         hide_index=True,
         width="stretch",
-        key="hist_journal_editor",
+        key=f"hist_journal_editor_v{hist_ver}",
     )
 
     st.divider()

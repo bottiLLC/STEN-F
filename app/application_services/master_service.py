@@ -150,10 +150,23 @@ class MasterService:
                 raise ValueError(
                     f"会計年度の期間が既存の年度「{ex.name}」({ex.start_date}〜{ex.end_date}) と重複しています。"
                 )
-        if fy.id is not None and self.ledger_repository is not None:
+        if fy.id is not None:
             old_fy = await self.repository.get_fiscal_year(fy.id)
-            if old_fy is not None and (
-                old_fy.start_date != fy.start_date or old_fy.end_date != fy.end_date
+            if old_fy is not None and old_fy.status == "CLOSED":
+                if fy.status != "CLOSED":
+                    raise ValueError(
+                        "締め済みの会計年度を再オープン（OPENへ変更）することはできません。"
+                    )
+                if old_fy.start_date != fy.start_date or old_fy.end_date != fy.end_date:
+                    raise ValueError(
+                        "締め済みの会計年度の期間（開始日・終了日）は変更できません。"
+                    )
+            if (
+                old_fy is not None
+                and self.ledger_repository is not None
+                and (
+                    old_fy.start_date != fy.start_date or old_fy.end_date != fy.end_date
+                )
             ):
                 old_txs = await self.ledger_repository.get_transactions(
                     start_date=old_fy.start_date,
@@ -224,12 +237,15 @@ class MasterService:
         if account.id is not None:
             prev = next((a for a in existing if a.id == account.id), None)
             if prev is not None:
-                if (
-                    prev.code == "3120" or prev.name == "繰越利益剰余金"
-                ) and account.type != AccountType.EQUITY:
-                    raise ValueError(
-                        "「繰越利益剰余金」の勘定区分は純資産から変更できません。"
-                    )
+                if prev.code == "3120" or prev.name == "繰越利益剰余金":
+                    if account.type != AccountType.EQUITY:
+                        raise ValueError(
+                            "「繰越利益剰余金」の勘定区分は純資産から変更できません。"
+                        )
+                    if account.code != "3120" and account.name != "繰越利益剰余金":
+                        raise ValueError(
+                            "システム必須科目「繰越利益剰余金 (3120)」の科目コードと科目名を同時に変更することはできません。"
+                        )
                 if (
                     prev.type != account.type
                     and self.ledger_repository is not None
@@ -314,6 +330,16 @@ class MasterService:
         Returns:
             Persisted Counterparty instance.
         """
+        if counterparty.id is not None and counterparty.invoice_number:
+            existing_cps = await self.repository.get_counterparties()
+            if any(
+                c.id != counterparty.id
+                and c.invoice_number == counterparty.invoice_number
+                for c in existing_cps
+            ):
+                raise ValueError(
+                    f"インボイス番号 '{counterparty.invoice_number}' は既に他の取引先で使用されています。"
+                )
         return await self.repository.save_counterparty(counterparty)
 
     async def delete_counterparty(self, counterparty_id: int) -> None:

@@ -455,6 +455,14 @@ class Transaction(BaseModel):
         Raises:
             ValueError: If line items are insufficient, dates missing, or debit total does not strictly equal credit total.
         """
+        if (
+            self.occurred_at is not None
+            and self.date is not None
+            and self.occurred_at != self.date
+        ):
+            raise ValueError(
+                f"Transaction occurred_at ({self.occurred_at}) and date ({self.date}) must match"
+            )
         if self.occurred_at is None and self.date is not None:
             self.occurred_at = self.date
         elif self.occurred_at is not None and self.date is None:
@@ -874,8 +882,9 @@ def compute_next_fiscal_year_dates(current_end: date) -> tuple[date, date]:
 
 
 def resolve_open_fiscal_year(fys: list[FiscalYear]) -> FiscalYear | None:
-    """Return the first active OPEN fiscal year from a fiscal year collection."""
-    return next((fy for fy in fys if fy.status == "OPEN"), None)
+    """Return the chronologically earliest active OPEN fiscal year from a collection."""
+    open_fys = [fy for fy in fys if fy.status == "OPEN"]
+    return min(open_fys, key=lambda fy: fy.start_date) if open_fys else None
 
 
 def is_red_slip_transaction(tx: Transaction) -> bool:

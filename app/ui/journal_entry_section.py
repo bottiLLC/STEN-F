@@ -152,17 +152,24 @@ def _render_voucher_header(
             "取引日", value=ocr_date, key=f"tx_header_date_{suffix}"
         )
     with col_h2:
-        abs_choice = st.selectbox(
+        abs_key = f"tx_header_abs_choice_{suffix}"
+        desc_key = f"tx_header_desc_{suffix}"
+
+        def _sync_abstract_to_desc() -> None:
+            chosen = st.session_state.get(abs_key, "")
+            if chosen:
+                st.session_state[desc_key] = chosen
+
+        st.selectbox(
             "よく使う摘要から選ぶ",
             abstract_options,
-            key=f"tx_header_abs_choice_{suffix}",
+            key=abs_key,
+            on_change=_sync_abstract_to_desc,
         )
         tx_desc = st.text_input(
             "伝票摘要 (取引内容)",
-            value=abs_choice
-            if abs_choice
-            else (ocr.description if ocr and ocr.description else ""),
-            key=f"tx_header_desc_{suffix}",
+            value=ocr.description if ocr and ocr.description else "",
+            key=desc_key,
         )
     with col_h3:
         tx_cp = st.text_input(

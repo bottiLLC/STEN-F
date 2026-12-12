@@ -114,7 +114,10 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         """
         res = await self.session.execute(select(SystemTable).limit(1))
         row = res.scalar_one_or_none() or SystemTable()
-        row.ai_api_key, row.backup_path = stg.ai_api_key, stg.backup_path
+        if "ai_api_key" in stg.model_fields_set or stg.ai_api_key is not None:
+            row.ai_api_key = stg.ai_api_key
+        if "backup_path" in stg.model_fields_set or stg.backup_path is not None:
+            row.backup_path = stg.backup_path
         return SystemSettings.model_validate(await self._save_and_refresh(row))
 
     async def get_corporation(self) -> Corporation | None:
