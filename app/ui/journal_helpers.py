@@ -16,6 +16,7 @@ from app.domain_contracts import (
     identify_cancelled_transaction_ids as identify_cancelled_transaction_ids,
     is_red_slip_transaction as is_red_slip_transaction,
 )
+from app.ui.editor import clean_editor_text
 
 
 def filter_journal_entries(
@@ -146,8 +147,8 @@ def validate_voucher_editor_lines(
     for idx, (_, row) in enumerate(edited_df.iterrows(), start=1):
         d_val = row.get("debit_amount")
         c_val = row.get("credit_amount")
-        d_acc = str(row.get("debit_account") or "").strip()
-        c_acc = str(row.get("credit_account") or "").strip()
+        d_acc = clean_editor_text(row.get("debit_account")) or ""
+        c_acc = clean_editor_text(row.get("credit_account")) or ""
 
         d_amt: int | None = 0
         c_amt: int | None = 0
@@ -213,11 +214,13 @@ def parse_voucher_editor_lines(
         except ValueError:
             c_amt = 0
 
-        if (d_acc := row.get("debit_account")) and d_amt > 0:
-            if aid := account_code_to_id.get(str(d_acc)):
+        d_acc = clean_editor_text(row.get("debit_account"))
+        if d_acc and d_amt > 0:
+            if aid := account_code_to_id.get(d_acc):
                 tx_lines.append(TransactionLine(account_id=aid, debit=d_amt, credit=0))
-        if (c_acc := row.get("credit_account")) and c_amt > 0:
-            if aid := account_code_to_id.get(str(c_acc)):
+        c_acc = clean_editor_text(row.get("credit_account"))
+        if c_acc and c_amt > 0:
+            if aid := account_code_to_id.get(c_acc):
                 tx_lines.append(TransactionLine(account_id=aid, debit=0, credit=c_amt))
     return tx_lines
 

@@ -297,6 +297,11 @@ class JournalService:
         if is_red_slip_transaction(orig):
             raise ValueError("取消仕訳（赤伝）自体を再度取り消すことはできません。")
 
+        if (orig.description or "").strip() == "前期繰越":
+            raise ValueError(
+                "年度締め処理で自動生成された「前期繰越」仕訳は、期首・期末の連続性保持のため赤伝取消できません。"
+            )
+
         already_reversed_ids = identify_cancelled_transaction_ids(all_txs)
         if transaction_id in already_reversed_ids:
             raise ValueError(

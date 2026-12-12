@@ -43,7 +43,10 @@ from app.storage_repository.database import (
     TransactionTable,
     engine,
 )
-from app.ui.journal_helpers import validate_voucher_editor_lines
+from app.ui.journal_helpers import (
+    parse_voucher_editor_lines,
+    validate_voucher_editor_lines,
+)
 from backup_manager import run_backup
 
 
@@ -455,3 +458,106 @@ def test_compute_next_fiscal_year_dates_leap_day() -> None:
     next_start, next_end = compute_next_fiscal_year_dates(date(2024, 2, 28))
     assert next_start == date(2024, 2, 29)
     assert next_end == date(2025, 2, 28)
+
+
+def test_voucher_editor_compound_lines_handle_nan_and_pd_na() -> None:
+    """Verify compound voucher validation and parsing safely handle float('nan') and pd.NA."""
+    acc_map: dict[str, int | None] = {
+        "1130: 普通預金": 1,
+        "1185: 仮払法人税等": 2,
+        "7120: 受取配当金": 3,
+    }
+    df_nan = pd.DataFrame(
+        [
+            {
+                "debit_account": "1130: 普通預金",
+                "debit_amount": 84685,
+                "credit_account": "7120: 受取配当金",
+                "credit_amount": 100000,
+            },
+            {
+                "debit_account": "1185: 仮払法人税等",
+                "debit_amount": 15315,
+                "credit_account": float("nan"),
+                "credit_amount": 0,
+            },
+        ]
+    )
+    assert validate_voucher_editor_lines(df_nan, acc_map) == []
+    lines_nan = parse_voucher_editor_lines(df_nan, acc_map)
+    assert len(lines_nan) == 3
+    assert (
+        sum(ln.debit for ln in lines_nan)
+        == sum(ln.credit for ln in lines_nan)
+        == 100000
+    )
+
+    df_na = pd.DataFrame(
+        [
+            {
+                "debit_account": pd.NA,
+                "debit_amount": 0,
+                "credit_account": "7120: 受取配当金",
+                "credit_amount": 100000,
+            },
+            {
+                "debit_account": "1130: 普通預金",
+                "debit_amount": 100000,
+                "credit_account": pd.NA,
+                "credit_amount": 0,
+            },
+        ]
+    )
+    assert validate_voucher_editor_lines(df_na, acc_map) == []
+    lines_na = parse_voucher_editor_lines(df_na, acc_map)
+    assert len(lines_na) == 2
+    assert (
+        sum(ln.debit for ln in lines_na) == sum(ln.credit for ln in lines_na) == 100000
+    )
+
+
+@pytest.mark.asyncio
+async def test_rollover_reversal_prohibited_while_opening_balance_reversible(
+    container: Container,
+) -> None:
+    """Verify automatic '前期繰越' cannot be reversed, while manual '期首残高' remains reversible."""
+    async with container.master_service_scope() as ms:
+        fys = await ms.get_fiscal_years()
+        fy1 = fys[0]
+        assert fy1.id is not None
+        accs = await ms.get_accounts()
+        acc_cash = next(a for a in accs if a.code == "1110")
+        acc_cap = await ms.save_account(
+            Account(code="3110", name="資本金", type=AccountType.EQUITY)
+        )
+        await ms.save_account(
+            Account(code="3120", name="繰越利益剰余金", type=AccountType.EQUITY)
+        )
+        assert acc_cash.id is not None and acc_cap.id is not None
+
+    async with container.journal_service_scope() as js:
+        ob_tx_id = await js.register_opening_balance(
+            fy1.start_date,
+            {str(acc_cash.id): "100000"},
+            {str(acc_cap.id): "100000"},
+        )
+        rev_ob_id = await js.reverse_journal_entry(ob_tx_id, reason="期首残高修正")
+        assert rev_ob_id > ob_tx_id
+
+        await js.register_opening_balance(
+            fy1.start_date,
+            {str(acc_cash.id): "200000"},
+            {str(acc_cap.id): "200000"},
+        )
+
+    async with container.fiscal_year_service_scope() as fys_svc:
+        next_fy = await fys_svc.close_fiscal_year(fy1.id, next_fy_name="FY_NEXT")
+
+    async with container.journal_service_scope() as js:
+        entries = await js.get_entries(
+            start_date=next_fy.start_date, end_date=next_fy.end_date
+        )
+        rollover_tx = next(e for e in entries if e.description == "前期繰越")
+        assert rollover_tx.id is not None
+        with pytest.raises(ValueError, match="前期繰越"):
+            await js.reverse_journal_entry(rollover_tx.id, reason="誤取消")

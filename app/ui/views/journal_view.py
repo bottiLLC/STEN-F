@@ -208,10 +208,16 @@ def _render_reversal_panel(
         return
     target_id: int = selected_tx.id
     st.markdown("##### 赤伝起票（反対仕訳による取消）")
+    is_rollover_entry = (selected_tx.description or "").strip() == "前期繰越"
     is_already_reversed = target_id in cancelled_orig_ids or is_red_slip_transaction(
         selected_tx
     )
-    if is_already_reversed:
+    is_non_reversible = is_already_reversed or is_rollover_entry
+    if is_rollover_entry:
+        st.info(
+            "※ 年度締め処理で自動生成された「前期繰越」仕訳は、連続性保持のため赤伝取消できません。"
+        )
+    elif is_already_reversed:
         st.info(
             "※ この仕訳は既に取消（赤伝）処理済み、または赤伝仕訳のため再取消できません。"
         )
@@ -219,7 +225,7 @@ def _render_reversal_panel(
         "取消理由",
         value="入力誤謬による取消",
         key=f"rev_reason_{target_id}",
-        disabled=is_already_reversed,
+        disabled=is_non_reversible,
     )
     with st.container(horizontal=True, horizontal_alignment="right"):
         with destructive_button_container(f"rev_{target_id}"):
@@ -228,10 +234,10 @@ def _render_reversal_panel(
                 type="secondary",
                 icon=":material/swap_horiz:",
                 width="content",
-                disabled=is_already_reversed,
+                disabled=is_non_reversible,
                 key=f"rev_btn_{target_id}",
             )
-    if do_rev and not is_already_reversed:
+    if do_rev and not is_non_reversible:
         try:
             rev_id = call_journal(
                 lambda s: s.reverse_journal_entry(target_id, reason=rev_reason)
