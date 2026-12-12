@@ -249,7 +249,9 @@ def test_build_profit_and_loss_html_deficit_labels() -> None:
 
     # Assert
     assert "売上総損失" in html_output
-    assert "-¥50,000" in html_output
+    assert "¥50,000" in html_output
+    assert "-¥50,000" not in html_output
     assert "営業損失" in html_output
-    assert "-¥70,000" in html_output
+    assert "¥70,000" in html_output
+    assert "-¥70,000" not in html_output
     assert "当期純損失" in html_output

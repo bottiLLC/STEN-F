@@ -42,6 +42,8 @@ def _to_domain_transaction(row: TransactionTable) -> Transaction:
     ]
     occ_date = row.occurred_at or row.date
     rec_dt = row.recorded_at or datetime.datetime.now(datetime.timezone.utc)
+    if rec_dt.tzinfo is None:
+        rec_dt = rec_dt.replace(tzinfo=datetime.timezone.utc)
     return Transaction(
         id=row.id,
         occurred_at=occ_date,
@@ -137,25 +139,19 @@ class SQLAlchemyLedgerRepository(ILedgerRepository):
         Returns:
             List of Transaction domain models.
         """
-        stmt_ids = (
-            select(TransactionLineTable.transaction_id)
-            .join(TransactionTable)
-            .where(TransactionLineTable.account_id == account_id)
-        )
-        if not include_deleted:
-            stmt_ids = stmt_ids.where(TransactionTable.is_deleted.is_(False))
-
-        tx_ids = (await self.session.execute(stmt_ids.distinct())).scalars().all()
-        if not tx_ids:
-            return []
-
         tx_date_col = func.coalesce(TransactionTable.occurred_at, TransactionTable.date)
         stmt = (
             select(TransactionTable)
-            .where(TransactionTable.id.in_(tx_ids))
+            .where(
+                TransactionTable.lines.any(
+                    TransactionLineTable.account_id == account_id
+                )
+            )
             .options(selectinload(TransactionTable.lines))
             .order_by(tx_date_col, TransactionTable.id)
         )
+        if not include_deleted:
+            stmt = stmt.where(TransactionTable.is_deleted.is_(False))
         if start_date:
             stmt = stmt.where(tx_date_col >= start_date)
         if end_date:

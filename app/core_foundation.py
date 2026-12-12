@@ -149,6 +149,52 @@ def normalize_amount(value: object) -> int:
         return 0
 
 
+def parse_strict_amount(value: object, *, allow_negative: bool = False) -> int:
+    """Strictly parse an integer monetary amount without silent rounding or coercion.
+
+    Args:
+        value: Input monetary representation (int, float, Decimal, or string).
+        allow_negative: Whether negative integer values are permitted.
+
+    Returns:
+        Exact integer amount (0 for None or blank strings).
+
+    Raises:
+        ValueError: If value is bool, non-finite, fractional, negative (when disallowed), or unparseable.
+    """
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError("金額に真偽値は指定できません。")
+    if isinstance(value, int):
+        dec = Decimal(value)
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("金額に非有限値は指定できません。")
+        dec = value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("金額に非有限値は指定できません。")
+        dec = Decimal(str(value))
+    else:
+        val_str = str(value).strip().translate(_TRANS_MAP)
+        if not val_str:
+            return 0
+        try:
+            dec = Decimal(val_str)
+        except InvalidOperation as e:
+            raise ValueError(f"不正な金額入力です: {value!r}") from e
+        if not dec.is_finite():
+            raise ValueError(f"不正な金額入力です: {value!r}")
+
+    if dec != dec.to_integral_value():
+        raise ValueError(f"金額に小数は指定できません（整数円のみ）: {value!r}")
+    amount = int(dec)
+    if not allow_negative and amount < 0:
+        raise ValueError(f"金額に負数は指定できません: {amount}")
+    return amount
+
+
 class WindowsSocketNoiseFilter(logging.Filter):
     """Suppress benign Windows async socket disconnects and event loop pipe noise."""
 

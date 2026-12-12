@@ -457,10 +457,15 @@ def build_balance_sheet_html(
     # Display Net Income row under equity if non-zero or when showing zero rows
     if rpt.net_income != 0 or not hide_zero:
         income_label = "当期純利益" if rpt.net_income >= 0 else "当期純損失"
+        income_display = (
+            f"△{_format_currency(abs(rpt.net_income))}"
+            if rpt.net_income < 0
+            else _format_currency(rpt.net_income)
+        )
         right_body.append(
             f'<div class="fs-row fs-bs-item">'
             f'<span class="fs-name">{income_label}</span>'
-            f'<span class="fs-amount">{_format_currency(rpt.net_income)}</span>'
+            f'<span class="fs-amount">{income_display}</span>'
             f"</div>"
         )
 
@@ -532,14 +537,14 @@ def build_profit_and_loss_html(
         # Stage Profit 1: Gross Profit
         f'<div class="fs-row fs-pl-stage">'
         f'<span class="fs-name">{"売上総利益" if rpt.gross_profit >= 0 else "売上総損失"}</span>'
-        f'<span class="fs-amount">{_format_currency(rpt.gross_profit)}</span>'
+        f'<span class="fs-amount">{_format_currency(abs(rpt.gross_profit) if rpt.gross_profit < 0 else rpt.gross_profit)}</span>'
         f"</div>",
         # 3. SG&A
         _render_pl_section_html(rpt.sga, "III. 販売費及び一般管理費", hide_zero),
         # Stage Profit 2: Operating Income
         f'<div class="fs-row fs-pl-stage">'
         f'<span class="fs-name">{"営業利益" if rpt.operating_income >= 0 else "営業損失"}</span>'
-        f'<span class="fs-amount">{_format_currency(rpt.operating_income)}</span>'
+        f'<span class="fs-amount">{_format_currency(abs(rpt.operating_income) if rpt.operating_income < 0 else rpt.operating_income)}</span>'
         f"</div>",
         # 4. Non-operating Income & 5. Non-operating Expense
         _render_pl_section_html(rpt.non_op_income, "IV. 営業外収益", hide_zero),
@@ -547,7 +552,7 @@ def build_profit_and_loss_html(
         # Stage Profit 3: Ordinary Income
         f'<div class="fs-row fs-pl-stage">'
         f'<span class="fs-name">{"経常利益" if rpt.ordinary_income >= 0 else "経常損失"}</span>'
-        f'<span class="fs-amount">{_format_currency(rpt.ordinary_income)}</span>'
+        f'<span class="fs-amount">{_format_currency(abs(rpt.ordinary_income) if rpt.ordinary_income < 0 else rpt.ordinary_income)}</span>'
         f"</div>",
         # 6. Extraordinary Income & 7. Extraordinary Loss
         _render_pl_section_html(rpt.extra_income, "VI. 特別利益", hide_zero),
@@ -555,14 +560,14 @@ def build_profit_and_loss_html(
         # Stage Profit 4: Income before income taxes
         f'<div class="fs-row fs-pl-stage">'
         f'<span class="fs-name">{"税引前当期純利益" if rpt.income_before_tax >= 0 else "税引前当期純損失"}</span>'
-        f'<span class="fs-amount">{_format_currency(rpt.income_before_tax)}</span>'
+        f'<span class="fs-amount">{_format_currency(abs(rpt.income_before_tax) if rpt.income_before_tax < 0 else rpt.income_before_tax)}</span>'
         f"</div>",
         # 8. Corporate Taxes
         _render_pl_section_html(rpt.taxes, "VIII. 法人税等", hide_zero),
         # Stage Profit 5: Net Income (Final Double-Underline)
         f'<div class="fs-row fs-pl-net-income">'
         f'<span class="fs-name">{"当期純利益" if rpt.net_income >= 0 else "当期純損失"}</span>'
-        f'<span class="fs-amount">{_format_currency(rpt.net_income)}</span>'
+        f'<span class="fs-amount">{_format_currency(abs(rpt.net_income) if rpt.net_income < 0 else rpt.net_income)}</span>'
         f"</div>",
     ]
 

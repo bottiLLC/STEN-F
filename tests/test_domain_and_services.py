@@ -464,7 +464,7 @@ def test_account_type_label_and_constants() -> None:
         (
             date(2024, 2, 28),
             date(2024, 2, 29),
-            date(2025, 2, 27),
+            date(2025, 2, 28),
         ),  # Leap year boundary branch
     ],
 )

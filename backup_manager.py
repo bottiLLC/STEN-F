@@ -135,14 +135,20 @@ def run_backup(
                     snap_path.parent.mkdir(parents=True, exist_ok=True)
                     try:
                         with (
-                            closing(sqlite3.connect(str(file_path))) as src_conn,
+                            closing(
+                                sqlite3.connect(str(file_path), timeout=10.0)
+                            ) as src_conn,
                             closing(sqlite3.connect(str(snap_path))) as dst_conn,
                         ):
                             src_conn.backup(dst_conn)
                         zipf.write(snap_path, rel_path)
                         continue
-                    except sqlite3.DatabaseError:
-                        pass
+                    except sqlite3.DatabaseError as e:
+                        return {
+                            "success": False,
+                            "message": f"SQLiteホットバックアップに失敗しました ({rel_path}): {e!s}",
+                            "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+                        }
 
                 zipf.write(file_path, rel_path)
 

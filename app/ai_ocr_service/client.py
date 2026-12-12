@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from decimal import Decimal
 import json
 from typing import Final
 
@@ -201,7 +200,7 @@ async def _load_vendor_master_records() -> list[VendorMasterRecord]:
                     else None
                 ),
                 description_template=cp.description_template,
-                tax_rate=cp.tax_rate if cp.tax_rate is not None else Decimal("0.10"),
+                tax_rate=cp.tax_rate,
             )
             for cp in cps
         ]

@@ -310,8 +310,17 @@ def render_journal_history_section(
 
     rows = build_journal_display_rows(entries, account_id_to_label)
     df_display = pd.DataFrame(rows)
+    df_csv = df_display.drop(columns=["選択"]).copy()
+    for col in df_csv.select_dtypes(include=["object", "string"]).columns:
+        df_csv[col] = df_csv[col].map(
+            lambda v: (
+                f"'{v}"
+                if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r"))
+                else v
+            )
+        )
     csv_buf = io.StringIO()
-    df_display.drop(columns=["選択"]).to_csv(csv_buf, index=False)
+    df_csv.to_csv(csv_buf, index=False)
 
     col_tbl_info, col_tbl_action = st.columns([4, 1])
     with col_tbl_info:

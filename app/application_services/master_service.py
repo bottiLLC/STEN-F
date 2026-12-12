@@ -217,23 +217,28 @@ class MasterService:
         """
         return await self.repository.get_accounts()
 
-    async def save_account(self, account: Account) -> Account:
-        """Save account definition enforcing unique code and referential type immutability.
+    async def save_account(
+        self, account: Account, *, auto_commit: bool = True
+    ) -> Account:
+        """Save account definition enforcing unique code/name and referential type immutability.
 
         Args:
             account: Account domain model.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Persisted Account instance.
 
         Raises:
-            ValueError: If code collides, retained earnings is reclassified, or used account type changes.
+            ValueError: If code/name collides, retained earnings is reclassified, or used account type changes.
         """
         existing = await self.repository.get_accounts()
         if any(a.code == account.code and a.id != account.id for a in existing):
             raise ValueError(
                 f"勘定科目コード '{account.code}' は既に使用されています。"
             )
+        if any(a.name == account.name and a.id != account.id for a in existing):
+            raise ValueError(f"勘定科目名 '{account.name}' は既に使用されています。")
         if account.id is not None:
             prev = next((a for a in existing if a.id == account.id), None)
             if prev is not None:
@@ -246,6 +251,10 @@ class MasterService:
                         raise ValueError(
                             "システム必須科目「繰越利益剰余金 (3120)」の科目コードと科目名を同時に変更することはできません。"
                         )
+                    if prev.code == "3120" and account.code != "3120":
+                        raise ValueError(
+                            "システム必須科目「繰越利益剰余金 (3120)」の科目コードは変更できません。"
+                        )
                 if (
                     prev.type != account.type
                     and self.ledger_repository is not None
@@ -256,13 +265,16 @@ class MasterService:
                     raise ValueError(
                         "仕訳で使用されている勘定科目の勘定区分は変更できません。"
                     )
-        return await self.repository.save_account(account)
+        return await self.repository.save_account(account, auto_commit=auto_commit)
 
-    async def delete_account(self, account_id: int) -> None:
+    async def delete_account(
+        self, account_id: int, *, auto_commit: bool = True
+    ) -> None:
         """Delete unused account with system-account, transaction, and master reference checks.
 
         Args:
             account_id: Target account identifier.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Raises:
             ValueError: If account is protected, used in transactions, or referenced by masters.
@@ -282,7 +294,7 @@ class MasterService:
             raise ValueError(
                 "この勘定科目は摘要または取引先マスタで参照されているため削除できません。"
             )
-        await self.repository.delete_account(account_id)
+        await self.repository.delete_account(account_id, auto_commit=auto_commit)
 
     async def get_abstracts(self) -> list[Abstract]:
         """Fetch all predefined transaction abstracts.
@@ -292,24 +304,30 @@ class MasterService:
         """
         return await self.repository.get_abstracts()
 
-    async def save_abstract(self, abstract: Abstract) -> Abstract:
+    async def save_abstract(
+        self, abstract: Abstract, *, auto_commit: bool = True
+    ) -> Abstract:
         """Persist transaction abstract template.
 
         Args:
             abstract: Abstract domain model.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Persisted Abstract instance.
         """
-        return await self.repository.save_abstract(abstract)
+        return await self.repository.save_abstract(abstract, auto_commit=auto_commit)
 
-    async def delete_abstract(self, abstract_id: int) -> None:
+    async def delete_abstract(
+        self, abstract_id: int, *, auto_commit: bool = True
+    ) -> None:
         """Delete transaction abstract template.
 
         Args:
             abstract_id: Target abstract identifier.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
         """
-        await self.repository.delete_abstract(abstract_id)
+        await self.repository.delete_abstract(abstract_id, auto_commit=auto_commit)
 
     async def get_counterparties(self) -> list[Counterparty]:
         """Retrieve sorted list of registered business counterparties.
@@ -321,34 +339,51 @@ class MasterService:
         cps.sort(key=_clean_counterparty_sort_key)
         return cps
 
-    async def save_counterparty(self, counterparty: Counterparty) -> Counterparty:
-        """Save counterparty record.
+    async def save_counterparty(
+        self, counterparty: Counterparty, *, auto_commit: bool = True
+    ) -> Counterparty:
+        """Save counterparty record enforcing duplicate invoice_number and name checks.
 
         Args:
             counterparty: Counterparty domain model.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Persisted Counterparty instance.
         """
-        if counterparty.id is not None and counterparty.invoice_number:
-            existing_cps = await self.repository.get_counterparties()
-            if any(
-                c.id != counterparty.id
-                and c.invoice_number == counterparty.invoice_number
-                for c in existing_cps
-            ):
-                raise ValueError(
-                    f"インボイス番号 '{counterparty.invoice_number}' は既に他の取引先で使用されています。"
-                )
-        return await self.repository.save_counterparty(counterparty)
+        existing_cps = await self.repository.get_counterparties()
+        if counterparty.invoice_number and any(
+            c.id != counterparty.id and c.invoice_number == counterparty.invoice_number
+            for c in existing_cps
+        ):
+            raise ValueError(
+                f"インボイス番号 '{counterparty.invoice_number}' は既に他の取引先で使用されています。"
+            )
+        if any(
+            c.id != counterparty.id and c.name == counterparty.name
+            for c in existing_cps
+        ):
+            raise ValueError(f"取引先名 '{counterparty.name}' は既に登録されています。")
+        return await self.repository.save_counterparty(
+            counterparty, auto_commit=auto_commit
+        )
 
-    async def delete_counterparty(self, counterparty_id: int) -> None:
+    async def delete_counterparty(
+        self, counterparty_id: int, *, auto_commit: bool = True
+    ) -> None:
         """Delete counterparty record.
 
         Args:
             counterparty_id: Target counterparty identifier.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
         """
-        await self.repository.delete_counterparty(counterparty_id)
+        await self.repository.delete_counterparty(
+            counterparty_id, auto_commit=auto_commit
+        )
+
+    async def commit(self) -> None:
+        """Commit pending master unit of work."""
+        await self.repository.commit()
 
     async def get_counterparty_by_keyword(self, keyword: str) -> Counterparty | None:
         """Find counterparty matching substring.

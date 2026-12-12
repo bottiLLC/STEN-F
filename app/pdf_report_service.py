@@ -147,7 +147,12 @@ def _draw_bs_column_line(
         c.setFont(settings.FONT_NAME, 10)
         c.drawString(x_label, y, line.label)
         if line.amount is not None:
-            c.drawRightString(x_value, y, f"{line.amount:,}")
+            formatted = (
+                f"△{abs(line.amount):,}"
+                if line.label == "当期純損失" and line.amount < 0
+                else f"{line.amount:,}"
+            )
+            c.drawRightString(x_value, y, formatted)
 
 
 def _draw_balance_sheet_page(
@@ -288,7 +293,10 @@ def _draw_profit_and_loss_pages(
         ensure_space(7.5 * mm)
         c.setFont(settings.FONT_NAME, 10.5)
         c.drawString(xl, y, title)
-        c.drawRightString(xv, y, f"{val:,}")
+        display_val = (
+            f"{abs(val):,}" if val < 0 and title.endswith("損失") else f"{val:,}"
+        )
+        c.drawRightString(xv, y, display_val)
         y -= 6.5 * mm
 
     draw_pl_sec(rpt.revenue)
@@ -371,8 +379,10 @@ def _draw_signature_page(
     corp: Corporation,
     rep_date: date,
     aud_date: date,
+    *,
+    include_audit_section: bool = False,
 ) -> None:
-    """Render corporate report attestation and audit signature page."""
+    """Render corporate report attestation and optional audit signature page."""
     c = ctx.canvas
     y = ctx.height - 40 * mm
     c.line(ctx.margin_x, y, ctx.width - ctx.margin_x, y)
@@ -387,9 +397,14 @@ def _draw_signature_page(
             y - 38 * mm,
             f"{corp.representative_title}  {corp.representative_name}",
         )
-    c.setFont(settings.FONT_NAME, 11)
-    c.drawString(30 * mm, y - 63 * mm, "監査の結果、適法かつ正確なることを認めます。")
-    c.drawString(30 * mm, y - 73 * mm, f"監査日：{aud_date.strftime('%Y年%m月%d日')}")
+    if include_audit_section:
+        c.setFont(settings.FONT_NAME, 11)
+        c.drawString(
+            30 * mm, y - 63 * mm, "監査の結果、適法かつ正確なることを認めます。"
+        )
+        c.drawString(
+            30 * mm, y - 73 * mm, f"監査日：{aud_date.strftime('%Y年%m月%d日')}"
+        )
 
 
 class PDFService:
@@ -402,6 +417,8 @@ class PDFService:
         fy: FiscalYear | None = None,
         report_date: date | None = None,
         audit_date: date | None = None,
+        *,
+        include_audit_section: bool = False,
     ) -> bytes:
         """Synthesize A4 PDF annual financial statements.
 
@@ -440,7 +457,13 @@ class PDFService:
         _draw_balance_sheet_page(ctx, rpt)
         _draw_profit_and_loss_pages(ctx, rpt)
         _draw_supporting_schedules_page(ctx, rpt)
-        _draw_signature_page(ctx, corp, rep_date, aud_date)
+        _draw_signature_page(
+            ctx,
+            corp,
+            rep_date,
+            aud_date,
+            include_audit_section=include_audit_section,
+        )
 
         c.save()
         buffer.seek(0)

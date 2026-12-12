@@ -62,12 +62,15 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         )
         return res.scalar_one_or_none()
 
-    async def _delete_by_id(self, model_cls: type[Base], entity_id: int) -> bool:
+    async def _delete_by_id(
+        self, model_cls: type[Base], entity_id: int, *, auto_commit: bool = True
+    ) -> bool:
         """Delete single entity by primary key.
 
         Args:
             model_cls: Target DeclarativeBase table class.
             entity_id: Primary key identifier.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             True if entity was deleted, False if not found.
@@ -75,23 +78,36 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         row = await self._get_by_id(model_cls, entity_id)
         if row:
             await self.session.delete(row)
-            await self.session.commit()
+            if auto_commit:
+                await self.session.commit()
+            else:
+                await self.session.flush()
             return True
         return False
 
-    async def _save_and_refresh(self, entity: ModelT) -> ModelT:
-        """Persist, commit, and refresh entity state.
+    async def _save_and_refresh(
+        self, entity: ModelT, *, auto_commit: bool = True
+    ) -> ModelT:
+        """Persist, commit or flush, and refresh entity state.
 
         Args:
             entity: ORM table instance to save.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Refreshed entity instance.
         """
         self.session.add(entity)
-        await self.session.commit()
+        if auto_commit:
+            await self.session.commit()
+        else:
+            await self.session.flush()
         await self.session.refresh(entity)
         return entity
+
+    async def commit(self) -> None:
+        """Commit pending unit of work."""
+        await self.session.commit()
 
     async def get_system_settings(self) -> SystemSettings:
         """Fetch singleton system configuration row.
@@ -214,11 +230,14 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         )
         return [Account.model_validate(r) for r in res.scalars().all()]
 
-    async def save_account(self, account: Account) -> Account:
+    async def save_account(
+        self, account: Account, *, auto_commit: bool = True
+    ) -> Account:
         """Save or update account definition.
 
         Args:
             account: Account domain model.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Persisted Account instance.
@@ -226,18 +245,25 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         row = (await self._get_by_id(AccountTable, account.id)) or AccountTable()
         row.code, row.name, row.type = account.code, account.name, account.type.value
         row.description = account.description
-        return Account.model_validate(await self._save_and_refresh(row))
+        return Account.model_validate(
+            await self._save_and_refresh(row, auto_commit=auto_commit)
+        )
 
-    async def delete_account(self, account_id: int) -> bool:
+    async def delete_account(
+        self, account_id: int, *, auto_commit: bool = True
+    ) -> bool:
         """Delete account definition by identifier.
 
         Args:
             account_id: Target account ID.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             True if deleted, False otherwise.
         """
-        return await self._delete_by_id(AccountTable, account_id)
+        return await self._delete_by_id(
+            AccountTable, account_id, auto_commit=auto_commit
+        )
 
     async def has_account_references(self, account_id: int) -> bool:
         """Check whether account ID is referenced by abstracts or counterparties.
@@ -284,31 +310,39 @@ class SQLAlchemyMasterRepository(IMasterRepository):
             out.append(d)
         return out
 
-    async def save_abstract(self, abstract: Abstract) -> Abstract:
+    async def save_abstract(
+        self, abstract: Abstract, *, auto_commit: bool = True
+    ) -> Abstract:
         """Save or update transaction abstract template.
 
         Args:
             abstract: Abstract domain model.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             Persisted Abstract instance.
         """
         row = (await self._get_by_id(AbstractTable, abstract.id)) or AbstractTable()
         row.account_id, row.text = abstract.account_id, abstract.text
-        return Abstract.model_validate(await self._save_and_refresh(row))
+        return Abstract.model_validate(
+            await self._save_and_refresh(row, auto_commit=auto_commit)
+        )
 
-    async def delete_abstract(self, abs_id: int) -> bool:
+    async def delete_abstract(self, abs_id: int, *, auto_commit: bool = True) -> bool:
         """Delete transaction abstract template.
 
         Args:
             abs_id: Target abstract ID.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             True if deleted, False otherwise.
         """
-        return await self._delete_by_id(AbstractTable, abs_id)
+        return await self._delete_by_id(AbstractTable, abs_id, auto_commit=auto_commit)
 
-    async def save_counterparty(self, cp: Counterparty) -> Counterparty:
+    async def save_counterparty(
+        self, cp: Counterparty, *, auto_commit: bool = True
+    ) -> Counterparty:
         """Save counterparty record with invoice and name collision resolution.
 
         Args:
@@ -362,7 +396,9 @@ class SQLAlchemyMasterRepository(IMasterRepository):
             row.description_template = getattr(cp, "description_template", None)
             row.tel = getattr(cp, "tel", None)
             row.tax_rate = getattr(cp, "tax_rate", None)
-        return Counterparty.model_validate(await self._save_and_refresh(row))
+        return Counterparty.model_validate(
+            await self._save_and_refresh(row, auto_commit=auto_commit)
+        )
 
     async def get_counterparties(self) -> list[Counterparty]:
         """Fetch all counterparty profiles.
@@ -403,16 +439,21 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         row = res.scalar_one_or_none()
         return Counterparty.model_validate(row) if row else None
 
-    async def delete_counterparty(self, cp_id: int) -> bool:
+    async def delete_counterparty(
+        self, cp_id: int, *, auto_commit: bool = True
+    ) -> bool:
         """Delete counterparty by identifier.
 
         Args:
             cp_id: Target counterparty ID.
+            auto_commit: Whether to commit immediately or defer to caller unit of work.
 
         Returns:
             True if deleted, False otherwise.
         """
-        return await self._delete_by_id(CounterpartyTable, cp_id)
+        return await self._delete_by_id(
+            CounterpartyTable, cp_id, auto_commit=auto_commit
+        )
 
 
 async def seed_accounts_with_service(service: IMasterRepository) -> None:

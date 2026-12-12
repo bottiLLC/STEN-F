@@ -18,7 +18,6 @@ from app.core_foundation import (
 )
 from app.domain_contracts import (
     Account,
-    AccountType,
     Corporation,
     FiscalYear,
     SystemSettings,
@@ -249,6 +248,9 @@ def render_opening_balance_section(
         )
 
     debit_accs, credit_accs = partition_opening_balance_accounts(all_accounts)
+    st.caption(
+        "※ 減価償却累計額などの評価勘定（控除項目）や繰越欠損金はマイナス値（例: -500000）で入力できます。"
+    )
 
     with st.form("opening_balance_form", border=True):
         c_l, c_r = st.columns(2)
@@ -259,7 +261,6 @@ def render_opening_balance_section(
             for a in debit_accs:
                 v = st.number_input(
                     f"{a.code}: {a.name}",
-                    min_value=0,
                     value=0,
                     step=10000,
                     disabled=has_opening_entry,
@@ -270,23 +271,13 @@ def render_opening_balance_section(
         with c_r:
             st.markdown("### 【 貸方 : 負債・純資産の部 】")
             for a in credit_accs:
-                if a.type == AccountType.EQUITY:
-                    v = st.number_input(
-                        f"{a.code}: {a.name}",
-                        value=0,
-                        step=10000,
-                        disabled=has_opening_entry,
-                        key=f"op_acc_{a.id}",
-                    )
-                else:
-                    v = st.number_input(
-                        f"{a.code}: {a.name}",
-                        min_value=0,
-                        value=0,
-                        step=10000,
-                        disabled=has_opening_entry,
-                        key=f"op_acc_{a.id}",
-                    )
+                v = st.number_input(
+                    f"{a.code}: {a.name}",
+                    value=0,
+                    step=10000,
+                    disabled=has_opening_entry,
+                    key=f"op_acc_{a.id}",
+                )
                 if a.id:
                     op_c[str(a.id)] = str(v)
 

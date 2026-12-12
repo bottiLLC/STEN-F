@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from app.application_services.master_service import MasterService
-from app.core_foundation import log, normalize_amount
+from app.core_foundation import log, parse_strict_amount
+from sqlalchemy.exc import IntegrityError
 from app.domain_contracts import (
     Account,
     AccountType,
@@ -232,7 +233,7 @@ class JournalService:
 
         lines: list[TransactionLine] = []
         for acc_id, val in debit_balances.items():
-            amt = normalize_amount(val)
+            amt = parse_strict_amount(val, allow_negative=True)
             if amt > 0:
                 lines.append(
                     TransactionLine(account_id=int(acc_id), debit=amt, credit=0)
@@ -242,7 +243,7 @@ class JournalService:
                     TransactionLine(account_id=int(acc_id), debit=0, credit=abs(amt))
                 )
         for acc_id, val in credit_balances.items():
-            amt = normalize_amount(val)
+            amt = parse_strict_amount(val, allow_negative=True)
             if amt > 0:
                 lines.append(
                     TransactionLine(account_id=int(acc_id), debit=0, credit=amt)
@@ -314,12 +315,17 @@ class JournalService:
                 "取消仕訳（赤伝）の日付は、元仕訳と同一の進行中会計年度内である必要があります。"
             )
 
-        rev_id = await self.repository.reverse_transaction(
-            original_tx_id=transaction_id,
-            reason=reason,
-            occurred_at=cancel_date,
-        )
-        await self.repository.commit()
+        try:
+            rev_id = await self.repository.reverse_transaction(
+                original_tx_id=transaction_id,
+                reason=reason,
+                occurred_at=cancel_date,
+            )
+            await self.repository.commit()
+        except IntegrityError as e:
+            raise ValueError(
+                f"仕訳ID {transaction_id} は既に取消（赤伝）処理済みです。"
+            ) from e
         return rev_id
 
     async def update_journal_entry(self, transaction: Transaction) -> bool:

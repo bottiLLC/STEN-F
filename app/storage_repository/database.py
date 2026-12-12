@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 from typing import Final, TypeVar
 
-from sqlalchemy import ForeignKey, Numeric, event, text
+from sqlalchemy import CheckConstraint, ForeignKey, Numeric, event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.pool import NullPool
 
 from app.core_foundation import log, settings
 
@@ -27,15 +28,22 @@ DATABASE_URL: Final[str] = (
     settings.DATABASE_URL
     or f"sqlite+aiosqlite:///{settings.DATA_DIR / settings.DB_NAME}"
 )
-engine: Final[AsyncEngine] = create_async_engine(DATABASE_URL, echo=False)
+_IS_MEMORY_DB: Final[bool] = ":memory:" in DATABASE_URL
+engine: Final[AsyncEngine] = (
+    create_async_engine(DATABASE_URL, echo=False)
+    if _IS_MEMORY_DB
+    else create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
+)
 
 
 def _enable_sqlite_pragmas(dbapi_conn: object, _conn_record: object) -> None:
-    """Enable SQLite foreign-key enforcement and busy timeout on every connection."""
+    """Enable SQLite WAL mode, foreign-key enforcement, and busy timeout on every connection."""
     cursor = getattr(dbapi_conn, "cursor", None)
     if callable(cursor):
         cur = cursor()
         try:
+            if not _IS_MEMORY_DB:
+                cur.execute("PRAGMA journal_mode=WAL")
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute("PRAGMA busy_timeout=5000")
         finally:
@@ -63,7 +71,7 @@ class AccountTable(Base):
 
     __tablename__ = "accounts"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    code: Mapped[str] = mapped_column(nullable=False)
+    code: Mapped[str] = mapped_column(unique=True, nullable=False)
     name: Mapped[str] = mapped_column(nullable=False)
     type: Mapped[str] = mapped_column(nullable=False)
     description: Mapped[str | None] = mapped_column(nullable=True)
@@ -138,7 +146,7 @@ class TransactionTable(Base):
     invoice_number: Mapped[str | None] = mapped_column(nullable=True)
     evidence_path: Mapped[str | None] = mapped_column(nullable=True)
     reversed_transaction_id: Mapped[int | None] = mapped_column(
-        index=True, nullable=True
+        ForeignKey("transactions.id"), index=True, nullable=True
     )
     lines: Mapped[list[TransactionLineTable]] = relationship(
         "TransactionLineTable",
@@ -151,6 +159,12 @@ class TransactionLineTable(Base):
     """Database table schema for split transaction lines."""
 
     __tablename__ = "transaction_lines"
+    __table_args__ = (
+        CheckConstraint(
+            "debit >= 0 AND credit >= 0 AND ((debit > 0 AND credit = 0) OR (debit = 0 AND credit > 0))",
+            name="ck_transaction_lines_single_positive_side",
+        ),
+    )
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     transaction_id: Mapped[int] = mapped_column(
         ForeignKey("transactions.id"), nullable=False
@@ -331,3 +345,38 @@ async def init_db(target_engine: AsyncEngine | None = None) -> None:
                         await conn.execute(text(mig.backfill_sql))
                 except Exception as e:
                     log.warning("db_migration_skip", column=mig.column, error=str(e))
+        await conn.execute(
+            text("UPDATE transactions SET occurred_at = date WHERE occurred_at IS NULL")
+        )
+        await conn.execute(
+            text(
+                "UPDATE transactions SET recorded_at = CURRENT_TIMESTAMP WHERE recorded_at IS NULL"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_transactions_reversed_tx_id "
+                "ON transactions (reversed_transaction_id) "
+                "WHERE reversed_transaction_id IS NOT NULL AND is_deleted = 0"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_accounts_code ON accounts (code)"
+            )
+        )
+        for trigger_ddl in (
+            "CREATE TRIGGER IF NOT EXISTS trg_transactions_no_update "
+            "BEFORE UPDATE ON transactions "
+            "BEGIN SELECT RAISE(ABORT, 'UPDATE on transactions is prohibited by Rule 1'); END;",
+            "CREATE TRIGGER IF NOT EXISTS trg_transactions_no_delete "
+            "BEFORE DELETE ON transactions "
+            "BEGIN SELECT RAISE(ABORT, 'DELETE on transactions is prohibited by Rule 1'); END;",
+            "CREATE TRIGGER IF NOT EXISTS trg_transaction_lines_no_update "
+            "BEFORE UPDATE ON transaction_lines "
+            "BEGIN SELECT RAISE(ABORT, 'UPDATE on transaction_lines is prohibited by Rule 1'); END;",
+            "CREATE TRIGGER IF NOT EXISTS trg_transaction_lines_no_delete "
+            "BEFORE DELETE ON transaction_lines "
+            "BEGIN SELECT RAISE(ABORT, 'DELETE on transaction_lines is prohibited by Rule 1'); END;",
+        ):
+            await conn.execute(text(trigger_ddl))

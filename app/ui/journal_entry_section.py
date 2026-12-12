@@ -40,6 +40,8 @@ def _render_ocr_upload_step(form_ver: int) -> Any:
         key=f"journal_file_uploader_{form_ver}",
     )
     if uploaded_file is None:
+        st.session_state["ocr_bytes"] = None
+        st.session_state["ocr_filename"] = None
         return None
 
     file_bytes = uploaded_file.getvalue()
@@ -203,13 +205,13 @@ def _render_voucher_lines_editor(
             "借方科目", options=account_labels
         ),
         "debit_amount": st.column_config.NumberColumn(
-            "借方金額 (¥)", min_value=0, step=1000, required=True
+            "借方金額 (¥)", min_value=0, step=1000, format="%d", required=True
         ),
         "credit_account": st.column_config.SelectboxColumn(
             "貸方科目", options=account_labels
         ),
         "credit_amount": st.column_config.NumberColumn(
-            "貸方金額 (¥)", min_value=0, step=1000, required=True
+            "貸方金額 (¥)", min_value=0, step=1000, format="%d", required=True
         ),
     }
 

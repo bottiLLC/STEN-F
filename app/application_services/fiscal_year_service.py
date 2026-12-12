@@ -66,8 +66,21 @@ def _build_rollover_lines(
 ) -> list[TransactionLine]:
     """Build balanced opening rollover journal lines from closing trial balance."""
     re_row = next(
-        (r for r in tb_rows if r.account_name == "繰越利益剰余金"), None
-    ) or next((r for r in tb_rows if r.account_code == "3120"), None)
+        (
+            r
+            for r in tb_rows
+            if r.account_code == "3120" and r.account_type == AccountType.EQUITY
+        ),
+        None,
+    ) or next(
+        (
+            r
+            for r in tb_rows
+            if r.account_name == "繰越利益剰余金"
+            and r.account_type == AccountType.EQUITY
+        ),
+        None,
+    )
     if not re_row:
         raise ValueError(
             "期末処理に必要な必須勘定科目「繰越利益剰余金」が見つかりませんでした。"

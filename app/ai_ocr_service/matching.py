@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 import io
 import re
 from typing import Final
@@ -27,6 +27,7 @@ _CORP_STATUS_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"㈱|㈲|㈇|㈆|㈅|㈄|㈃|㈂|㈁"
 )
 _DIGIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\D")
+_TAX_RATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\d)(10|8|0)(?:\.0+)?%?")
 
 _MIME_FORMAT_MAP: Final[dict[str, str]] = {
     "application/pdf": "pdf",
@@ -244,33 +245,35 @@ def validate_receipt_structure(data: ReceiptData) -> ReceiptData:
             t_amt, e_amt = item.tax_amount or 0, item.amount_excl_tax or 0
             c_tax += t_amt
             c_excl += e_amt
-            rate_str = (
-                "0.10"
-                if "10" in item.tax_rate
-                else "0.08"
-                if "8" in item.tax_rate
-                else "0.00"
+            rate_match = _TAX_RATE_PATTERN.search(item.tax_rate)
+            rate_token = rate_match.group(1) if rate_match else "0"
+            rate_dec = (
+                Decimal("0.10")
+                if rate_token == "10"
+                else Decimal("0.08")
+                if rate_token == "8"
+                else Decimal("0.00")
             )
-            if rate_str != "0.00" and e_amt > 0:
-                exp_tax = int(
-                    (Decimal(str(e_amt)) * Decimal(rate_str)).quantize(
-                        Decimal("1"), rounding=ROUND_HALF_UP
-                    )
-                )
-                if abs(exp_tax - t_amt) > 1:
+            if rate_dec > 0 and e_amt > 0:
+                raw_tax = Decimal(str(e_amt)) * rate_dec
+                min_tax = int(raw_tax.quantize(Decimal("1"), rounding=ROUND_DOWN))
+                max_tax = int(raw_tax.quantize(Decimal("1"), rounding=ROUND_UP))
+                if not (min_tax - 1 <= t_amt <= max_tax + 1):
                     msgs.append(
                         f"消費税計算不整合 ({item.tax_rate}: 対象{e_amt}, 税額{t_amt})"
                     )
 
-    if data.total_tax_amount is not None and abs(c_tax - data.total_tax_amount) > 1:
-        msgs.append(f"消費税合計不整合 (計算値:{c_tax}, OCR値:{data.total_tax_amount})")
-    if (
-        data.total_amount_excl_tax is not None
-        and abs(c_excl - data.total_amount_excl_tax) > 1
-    ):
-        msgs.append(
-            f"税抜合計不整合 (計算値:{c_excl}, OCR値:{data.total_amount_excl_tax})"
-        )
+        if data.total_tax_amount is not None and abs(c_tax - data.total_tax_amount) > 1:
+            msgs.append(
+                f"消費税合計不整合 (計算値:{c_tax}, OCR値:{data.total_tax_amount})"
+            )
+        if (
+            data.total_amount_excl_tax is not None
+            and abs(c_excl - data.total_amount_excl_tax) > 1
+        ):
+            msgs.append(
+                f"税抜合計不整合 (計算値:{c_excl}, OCR値:{data.total_amount_excl_tax})"
+            )
     if data.total_amount_incl_tax:
         c_grand = (data.total_amount_excl_tax or 0) + (data.total_tax_amount or 0)
         if (

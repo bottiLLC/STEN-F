@@ -122,6 +122,7 @@ class LedgerService:
         transactions.sort(
             key=lambda x: (
                 x.occurred_at or x.date or target_fy.start_date,
+                0 if x.description in ("期首残高", "前期繰越") else 1,
                 x.recorded_at,
                 x.id or 0,
             )

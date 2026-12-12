@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import date
 import pandas as pd
 
-from app.core_foundation import normalize_amount
+from app.core_foundation import parse_strict_amount
 from app.domain_contracts import (
     ReceiptData,
     Transaction,
@@ -141,33 +141,49 @@ def validate_voucher_editor_lines(
     edited_df: pd.DataFrame,
     account_code_to_id: dict[str, int | None],
 ) -> list[str]:
-    """Detect incomplete voucher editor rows (missing account or zero amount)."""
+    """Detect incomplete, fractional, negative, or unparseable voucher editor rows."""
     errors: list[str] = []
     for idx, (_, row) in enumerate(edited_df.iterrows(), start=1):
         d_val = row.get("debit_amount")
         c_val = row.get("credit_amount")
-        d_amt = 0 if d_val is None or bool(pd.isna(d_val)) else normalize_amount(d_val)
-        c_amt = 0 if c_val is None or bool(pd.isna(c_val)) else normalize_amount(c_val)
         d_acc = str(row.get("debit_account") or "").strip()
         c_acc = str(row.get("credit_account") or "").strip()
 
-        if d_amt > 0 and (not d_acc or account_code_to_id.get(d_acc) is None):
-            errors.append(
-                f"行 {idx}: 借方金額が入力されていますが借方科目が未選択です。"
-            )
-        elif d_acc and d_amt <= 0:
-            errors.append(
-                f"行 {idx}: 借方科目が選択されていますが借方金額が0円以下です。"
-            )
+        d_amt: int | None = 0
+        c_amt: int | None = 0
+        if d_val is not None and not bool(pd.isna(d_val)):
+            try:
+                d_amt = parse_strict_amount(d_val, allow_negative=False)
+            except ValueError as err:
+                errors.append(f"行 {idx} (借方金額): {err}")
+                d_amt = None
 
-        if c_amt > 0 and (not c_acc or account_code_to_id.get(c_acc) is None):
-            errors.append(
-                f"行 {idx}: 貸方金額が入力されていますが貸方科目が未選択です。"
-            )
-        elif c_acc and c_amt <= 0:
-            errors.append(
-                f"行 {idx}: 貸方科目が選択されていますが貸方金額が0円以下です。"
-            )
+        if c_val is not None and not bool(pd.isna(c_val)):
+            try:
+                c_amt = parse_strict_amount(c_val, allow_negative=False)
+            except ValueError as err:
+                errors.append(f"行 {idx} (貸方金額): {err}")
+                c_amt = None
+
+        if d_amt is not None:
+            if d_amt > 0 and (not d_acc or account_code_to_id.get(d_acc) is None):
+                errors.append(
+                    f"行 {idx}: 借方金額が入力されていますが借方科目が未選択です。"
+                )
+            elif d_acc and d_amt <= 0:
+                errors.append(
+                    f"行 {idx}: 借方科目が選択されていますが借方金額が0円以下です。"
+                )
+
+        if c_amt is not None:
+            if c_amt > 0 and (not c_acc or account_code_to_id.get(c_acc) is None):
+                errors.append(
+                    f"行 {idx}: 貸方金額が入力されていますが貸方科目が未選択です。"
+                )
+            elif c_acc and c_amt <= 0:
+                errors.append(
+                    f"行 {idx}: 貸方科目が選択されていますが貸方金額が0円以下です。"
+                )
     return errors
 
 
@@ -180,8 +196,22 @@ def parse_voucher_editor_lines(
     for _, row in edited_df.iterrows():
         d_val = row.get("debit_amount")
         c_val = row.get("credit_amount")
-        d_amt = 0 if d_val is None or bool(pd.isna(d_val)) else normalize_amount(d_val)
-        c_amt = 0 if c_val is None or bool(pd.isna(c_val)) else normalize_amount(c_val)
+        try:
+            d_amt = (
+                0
+                if d_val is None or bool(pd.isna(d_val))
+                else parse_strict_amount(d_val, allow_negative=False)
+            )
+        except ValueError:
+            d_amt = 0
+        try:
+            c_amt = (
+                0
+                if c_val is None or bool(pd.isna(c_val))
+                else parse_strict_amount(c_val, allow_negative=False)
+            )
+        except ValueError:
+            c_amt = 0
 
         if (d_acc := row.get("debit_account")) and d_amt > 0:
             if aid := account_code_to_id.get(str(d_acc)):

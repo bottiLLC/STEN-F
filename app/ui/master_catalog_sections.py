@@ -55,7 +55,7 @@ def _execute_commit_plan[T](
     delete_fn: Callable[[MasterService, int], Awaitable[Any]],
     entity_label: str,
 ) -> bool:
-    """Persist validated CommitPlan items inside a scoped MasterService session."""
+    """Persist validated CommitPlan items atomically inside a scoped MasterService session."""
     if plan.errors:
         for err_msg in plan.errors:
             st.error(err_msg)
@@ -76,6 +76,8 @@ def _execute_commit_plan[T](
                     runtime_errors.append(
                         f"{entity_label} (ID: {pk}) の削除に失敗しました: {err}"
                     )
+            if not runtime_errors:
+                await s.commit()
         return runtime_errors
 
     runtime_errors = run_async(do_commit())
@@ -350,8 +352,8 @@ def render_accounts_section(accounts: list[Account]) -> None:
             column_config=col_cfg_acc,
             column_order=["selected", "code", "name", "type", "description"],
             plan_builder=lambda a, e, d: build_account_commit_plan(a, e, d, accounts),
-            save_fn=lambda s, item: s.save_account(item),
-            delete_fn=lambda s, pk: s.delete_account(pk),
+            save_fn=lambda s, item: s.save_account(item, auto_commit=False),
+            delete_fn=lambda s, pk: s.delete_account(pk, auto_commit=False),
             batch_delete_button_key="btn_delete_selected_accounts",
             batch_delete_handler=delete_accounts_if_unused,
         ),
@@ -430,8 +432,8 @@ def render_counterparties_section(
             plan_builder=lambda a, e, d: build_counterparty_commit_plan(
                 a, e, d, cps, acc_label_to_id, acc_id_to_label
             ),
-            save_fn=lambda s, item: s.save_counterparty(item),
-            delete_fn=lambda s, pk: s.delete_counterparty(pk),
+            save_fn=lambda s, item: s.save_counterparty(item, auto_commit=False),
+            delete_fn=lambda s, pk: s.delete_counterparty(pk, auto_commit=False),
             batch_delete_button_key="btn_delete_selected_counterparties",
             batch_delete_handler=delete_cps,
         ),
@@ -480,8 +482,8 @@ def render_abstracts_section(
             plan_builder=lambda a, e, d: build_abstract_commit_plan(
                 a, e, d, abs_list, acc_label_to_id
             ),
-            save_fn=lambda s, item: s.save_abstract(item),
-            delete_fn=lambda s, pk: s.delete_abstract(pk),
+            save_fn=lambda s, item: s.save_abstract(item, auto_commit=False),
+            delete_fn=lambda s, pk: s.delete_abstract(pk, auto_commit=False),
             batch_delete_button_key="btn_delete_selected_abstracts",
             batch_delete_handler=delete_abstracts,
         ),

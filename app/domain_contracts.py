@@ -180,11 +180,24 @@ _RAW_ACCOUNTS: Final[tuple[tuple[str, str, AccountType, str], ...]] = (
     ("1160", "前払費用", AccountType.CURRENT_ASSET, "継続的役務提供の前払い"),
     ("1170", "立替金", AccountType.CURRENT_ASSET, "他者負担分の立替払い"),
     ("1180", "未収入金", AccountType.CURRENT_ASSET, "本業以外の営業外未収金"),
+    (
+        "1185",
+        "仮払法人税等",
+        AccountType.CURRENT_ASSET,
+        "配当の源泉所得税・中間納付法人税等",
+    ),
     ("1190", "売掛金", AccountType.CURRENT_ASSET, "商品・サービスの掛け代金"),
     ("1510", "建物", AccountType.FIXED_ASSET, "事務所・店舗等の建物"),
     ("1520", "車両運搬具", AccountType.FIXED_ASSET, "営業車・トラックなど"),
     ("1530", "工具器具備品", AccountType.FIXED_ASSET, "PC・什器など（10万円以上）"),
     ("1540", "ソフトウェア", AccountType.FIXED_ASSET, "自社利用等の無形固定資産"),
+    ("1550", "投資有価証券", AccountType.FIXED_ASSET, "長期保有目的の株式・投資信託等"),
+    (
+        "1590",
+        "減価償却累計額",
+        AccountType.FIXED_ASSET,
+        "固定資産の減価償却累計額（間接法・評価勘定）",
+    ),
     ("1710", "創立費", AccountType.DEFERRED_ASSET, "会社設立にかかった費用"),
     ("1720", "開業費", AccountType.DEFERRED_ASSET, "営業開始までにかかった費用"),
     ("2110", "買掛金", AccountType.CURRENT_LIABILITY, "仕入先への未払代金"),
@@ -201,6 +214,7 @@ _RAW_ACCOUNTS: Final[tuple[tuple[str, str, AccountType, str], ...]] = (
     ("2170", "前受金", AccountType.CURRENT_LIABILITY, "受注時の内金・前受け分"),
     ("2180", "仮受金", AccountType.CURRENT_LIABILITY, "内容未確定の入金"),
     ("2510", "長期借入金", AccountType.FIXED_LIABILITY, "返済期日が1年を超える借入金"),
+    ("2520", "役員借入金", AccountType.FIXED_LIABILITY, "代表者・役員からの長期借入金"),
     ("3110", "資本金", AccountType.EQUITY, "出資者から払い込まれた資金"),
     ("3120", "繰越利益剰余金", AccountType.EQUITY, "過年度からの累積利益"),
     ("4110", "売上高", AccountType.REVENUE, "本業のサービス・商品販売収入"),
@@ -221,8 +235,20 @@ _RAW_ACCOUNTS: Final[tuple[tuple[str, str, AccountType, str], ...]] = (
     ("6220", "雑費", AccountType.SGA, "その他少額の費用"),
     ("7110", "受取利息", AccountType.NON_OPERATING_INCOME, "預金利息など"),
     ("7120", "受取配当金", AccountType.NON_OPERATING_INCOME, "株式配当金など"),
+    (
+        "7125",
+        "有価証券売却益",
+        AccountType.NON_OPERATING_INCOME,
+        "有価証券の売却による利益",
+    ),
     ("7130", "雑収入", AccountType.NON_OPERATING_INCOME, "その他営業外の収益"),
     ("7510", "支払利息", AccountType.NON_OPERATING_EXPENSE, "借入金の利息"),
+    (
+        "7515",
+        "有価証券売却損",
+        AccountType.NON_OPERATING_EXPENSE,
+        "有価証券の売却による損失",
+    ),
     ("7520", "創立費償却", AccountType.NON_OPERATING_EXPENSE, "創立費の償却"),
     ("7530", "開業費償却", AccountType.NON_OPERATING_EXPENSE, "開業費の償却"),
     ("9110", "法人税、住民税及び事業税", AccountType.TAXES, "法人税、住民税及び事業税"),
@@ -486,6 +512,14 @@ class Transaction(BaseModel):
             )
         return self
 
+    @field_validator("recorded_at", mode="after")
+    @classmethod
+    def _normalize_recorded_at_utc(cls, v: datetime) -> datetime:
+        """Normalize recorded_at to timezone-aware UTC to prevent naive/aware sort crashes."""
+        if v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v.astimezone(timezone.utc)
+
     @field_validator("invoice_number", mode="before")
     @classmethod
     def clean_invoice_number(cls, v: object) -> str | None:
@@ -562,7 +596,7 @@ class VendorMasterRecord(BaseModel):
     debit_account: str | None = None
     credit_account: str | None = None
     description_template: str | None = None
-    tax_rate: Decimal | None = Decimal("0.10")
+    tax_rate: Decimal | None = None
 
     model_config = ConfigDict(from_attributes=True, extra="ignore")
 
@@ -732,7 +766,9 @@ class IMasterRepository(ABC):
         ...
 
     @abstractmethod
-    async def save_counterparty(self, counterparty: Counterparty) -> Counterparty:
+    async def save_counterparty(
+        self, counterparty: Counterparty, *, auto_commit: bool = True
+    ) -> Counterparty:
         """Persist or update counterparty."""
         ...
 
@@ -742,7 +778,9 @@ class IMasterRepository(ABC):
         ...
 
     @abstractmethod
-    async def delete_counterparty(self, cp_id: int) -> bool:
+    async def delete_counterparty(
+        self, cp_id: int, *, auto_commit: bool = True
+    ) -> bool:
         """Delete counterparty by ID."""
         ...
 
@@ -752,12 +790,16 @@ class IMasterRepository(ABC):
         ...
 
     @abstractmethod
-    async def save_account(self, account: Account) -> Account:
+    async def save_account(
+        self, account: Account, *, auto_commit: bool = True
+    ) -> Account:
         """Persist or update account."""
         ...
 
     @abstractmethod
-    async def delete_account(self, account_id: int) -> bool:
+    async def delete_account(
+        self, account_id: int, *, auto_commit: bool = True
+    ) -> bool:
         """Delete account by ID."""
         ...
 
@@ -772,13 +814,20 @@ class IMasterRepository(ABC):
         ...
 
     @abstractmethod
-    async def save_abstract(self, abstract: Abstract) -> Abstract:
+    async def save_abstract(
+        self, abstract: Abstract, *, auto_commit: bool = True
+    ) -> Abstract:
         """Persist or update abstract."""
         ...
 
     @abstractmethod
-    async def delete_abstract(self, abs_id: int) -> bool:
+    async def delete_abstract(self, abs_id: int, *, auto_commit: bool = True) -> bool:
         """Delete abstract by ID."""
+        ...
+
+    @abstractmethod
+    async def commit(self) -> None:
+        """Commit pending unit of work."""
         ...
 
 
@@ -874,6 +923,8 @@ def account_code_sort_key(code: str) -> tuple[int, str]:
 def compute_next_fiscal_year_dates(current_end: date) -> tuple[date, date]:
     """Calculate start and end boundary dates for succeeding fiscal period."""
     next_start = current_end + timedelta(days=1)
+    if next_start.month == 2 and next_start.day == 29:
+        return next_start, _dt.date(next_start.year + 1, 2, 28)
     try:
         target = next_start.replace(year=next_start.year + 1)
     except ValueError:
@@ -902,20 +953,21 @@ def _is_inverted_lines(orig: Transaction, rev: Transaction) -> bool:
 
 
 def identify_cancelled_transaction_ids(transactions: list[Transaction]) -> set[int]:
-    """Identify original transaction IDs cancelled by reversing entries, including legacy rows."""
+    """Identify original transaction IDs cancelled by active reversing entries, including legacy rows."""
+    active_txs = [tx for tx in transactions if not tx.is_deleted]
     cancelled_orig_ids: set[int] = {
         tx.reversed_transaction_id
-        for tx in transactions
+        for tx in active_txs
         if tx.reversed_transaction_id is not None
     }
 
     sorted_cands = sorted(
-        (c for c in transactions if c.id is not None),
+        (c for c in active_txs if c.id is not None),
         key=lambda c: c.id or 0,
         reverse=True,
     )
 
-    for tx in transactions:
+    for tx in active_txs:
         if (
             tx.reversed_transaction_id is None
             and tx.description

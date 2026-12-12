@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date
 import hashlib
 from pathlib import Path
+import uuid
 
 import aiofiles
 
@@ -92,7 +93,7 @@ class LocalFileService:
         suffix_id = (
             str(transaction_id)
             if transaction_id is not None
-            else hashlib.sha256(file_bytes).hexdigest()[:8]
+            else f"{hashlib.sha256(file_bytes).hexdigest()[:8]}_{uuid.uuid4().hex[:8]}"
         )
         target_date = date_obj if date_obj is not None else date.today()
         save_path = (

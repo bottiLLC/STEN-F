@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 from typing import Callable
 from unittest.mock import patch
 import zipfile
@@ -232,7 +233,8 @@ def test_run_backup_interlock_destination_creation_failure(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    (source_dir / "sample.db").write_text("dummy db", encoding="utf-8")
+    with sqlite3.connect(source_dir / "sample.db") as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
 
     dest_dir = tmp_path / "protected_backups"
     monkeypatch.setattr(backup_manager, "get_backup_dir", lambda: dest_dir)
@@ -254,7 +256,8 @@ def test_run_backup_integrity_check_detects_corruption(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    (source_dir / "sample.db").write_text("dummy db", encoding="utf-8")
+    with sqlite3.connect(source_dir / "sample.db") as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
 
     dest_dir = tmp_path / "backups"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -278,7 +281,8 @@ def test_run_backup_atomic_move_failure(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    (source_dir / "sample.db").write_text("dummy db", encoding="utf-8")
+    with sqlite3.connect(source_dir / "sample.db") as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
 
     dest_dir = tmp_path / "backups"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -301,7 +305,8 @@ def test_run_backup_success_small_file_kb(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    (source_dir / "sten_f.db").write_bytes(b"SQLite dummy header and records")
+    with sqlite3.connect(source_dir / "sten_f.db") as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
     (source_dir / ".env").write_text("GEMINI_API_KEY=test", encoding="utf-8")
 
     # Exclude target: config file itself
@@ -509,7 +514,8 @@ def test_run_backup_excludes_nested_backup_dir_and_prevents_recursive_bloat(
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     db_file = data_dir / "sten_f.db"
-    db_file.write_bytes(b"dummy_database_content")
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
 
     # Create nested backup directory inside data_dir
     nested_backups = data_dir / "backups"

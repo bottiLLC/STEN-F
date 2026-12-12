@@ -992,7 +992,8 @@ async def test_local_file_service_save_evidence_without_transaction_id_uses_cont
 
     saved_path = Path(saved_path_str)
     assert saved_path.exists()
-    assert saved_path.name == f"20260415_8000_テスト商事_{expected_hash}.pdf"
+    assert saved_path.name.startswith(f"20260415_8000_テスト商事_{expected_hash}_")
+    assert saved_path.suffix == ".pdf"
     assert saved_path.read_bytes() == file_payload
 
 
