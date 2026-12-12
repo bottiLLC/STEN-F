@@ -790,7 +790,7 @@ def test_app_version_matches_pyproject() -> None:
 
     pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    assert app.__version__ == APP_VERSION == data["project"]["version"] == "1.2.1"
+    assert app.__version__ == APP_VERSION == data["project"]["version"] == "1.2.2"
 
 
 def test_audit_master_account_batch_delete_prevalidates_protected_accounts() -> None:

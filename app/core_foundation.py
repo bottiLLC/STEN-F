@@ -35,7 +35,7 @@ T = TypeVar("T")
 S = TypeVar("S")
 
 # --- 1. Datum Plane (Configuration & Constants) ---
-APP_VERSION: Final[str] = "1.2.1"
+APP_VERSION: Final[str] = "1.2.2"
 
 _TRANS_DICT: Final[dict[str, str | None]] = {
     "０": "0",

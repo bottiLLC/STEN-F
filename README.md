@@ -1,6 +1,6 @@
 # STEN-F (Simple Tough Effective Next-generation Finance)
 
-![Version](https://img.shields.io/badge/version-v1.2.1-1E3A8A.svg)
+![Version](https://img.shields.io/badge/version-v1.2.2-1E3A8A.svg)
 [![CI](https://github.com/bottiLLC/STEN-F/actions/workflows/ci.yml/badge.svg)](https://github.com/bottiLLC/STEN-F/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.14-blue.svg)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.67+-FF4B4B.svg)](https://streamlit.io/)
@@ -143,10 +143,10 @@ uv run streamlit run app.py
 - **Statutory Compliance Responsibility**: STEN-F provides tools supporting statutory accounting standards and E-Bookkeeping Act requirements, but legal audit and final tax reporting accuracy remain the user's responsibility.
 - **AI OCR Cloud Quotas**: OCR transcription requires connectivity to Google Gemini API endpoints and depends on user API quota. Manual entry is always available as zero-dependency fallback.
 
-### Release Notes (v1.2.1)
-- **Modularized Backend & UI Architecture**: Split core packages into focused modules (`ai_ocr_service/`, `application_services/`, `storage_repository/`, `pdf_report_service.py`, `file_storage_service.py`) and decomposed UI sections and helpers.
-- **Streamlit 1.67+ Industrial Minimalism UI**: Aligned design tokens and layout ergonomics, added popup evidence viewer, red-slip cancellation filter, and integrated the System Diagnostic harness.
-- **Hardened Accounting & Boundary Validation**: Enforced `Decimal` tax rates, fail-fast period and balance guards, corporate tax B/S integration, and single-page P/L PDF pagination guards.
+### Release Notes (v1.2.2)
+- **DB-Level Immutability & Concurrency Guards**: Added SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers on `transactions` and `transaction_lines`, `WAL` mode, `PRAGMA foreign_keys = ON`, `reversed_transaction_id` foreign key & partial unique index preventing double-reversal, and atomic single-transaction period-end closing (`close_fiscal_year`).
+- **Hardened Accounting, Master & OCR Validation**: Enforced non-zero single-side lines, strict integer monetary parsing (`parse_strict_amount`), UTC `recorded_at` normalization, B/S-only opening balances with contra-asset/deficit support, protected retained earnings (`3120`), exact-ID OCR account resolution, and full-attribute preservation on partial updates.
+- **Multi-Page PDF, Hot Backup & UI Fidelity**: Added automatic multi-page pagination with synchronized B/S columns and explicit `report_date`/audit options in PDF reports, SQLite `Connection.backup()` hot snapshots in `backup_manager.py`, compound-entry G/L aggregation, parallel-period warnings, and voucher UI state/key hygiene.
 
 ---
 
@@ -280,10 +280,10 @@ uv run streamlit run app.py
 - **税務申告の利用者自己責任**: 本システムは複式簿記および電帳法・インボイス制度の要件支援を提供しますが、帳簿の適法性および確定申告書類の最終妥当性は利用者が自己の責任において確認・判断するものとします。
 - **外部 API 依存とフォールバック**: AI OCR は Google Gemini API を利用するため、API の利用制限（Quota）やネットワーク切断時には手動での伝票起票へフォールバックして運用を継続できます。
 
-### リリースノート (v1.2.1)
-- **バックエンド・UI のモジュール分割**: 主要パッケージ（`ai_ocr_service/`、`application_services/`、`storage_repository/`、`pdf_report_service.py`、`file_storage_service.py`）および UI セクション／ヘルパーの責務分離を実施。
-- **Streamlit 1.67+ インダストリアルUI刷新**: 統一デザイントークン適用、ポップアップ証憑ビューア、赤伝票取消フィルタ、および System Diagnostic ハーネスを統合。
-- **会計不変性・境界バリデーション強化**: `Decimal` 税率検証、期間・貸借の fail-fast ガード、法人税等の B/S 統合、P/L PDF の単一ページ収容ガードを強化。
+### リリースノート (v1.2.2)
+- **DBレベルの不変性・排他制御強化**: `transactions` / `transaction_lines` への `BEFORE UPDATE` / `BEFORE DELETE` トリガー、`WAL` モード、`PRAGMA foreign_keys = ON`、二重赤伝を防止する `reversed_transaction_id` 外部キーおよび部分一意インデックス、単一トランザクションによるアトミックな期末締め処理（`close_fiscal_year`）を実装。
+- **会計・マスタ・OCR バリデーションの厳格化**: 非ゼロ片側明細チェック、厳格な整数金額パース（`parse_strict_amount`）、`recorded_at` の UTC 正規化、評価勘定・繰越欠損金対応の B/S 限定期首残高、繰越利益剰余金（`3120`）の削除・変更保護、OCR 勘定科目の厳密ID照合および部分更新時の属性保持を徹底。
+- **複数ページ PDF・ホットバックアップ・UI 整合性向上**: 決算書 PDF の B/S 左右同期自動改ページと `report_date`／監査欄オプション対応、`backup_manager.py` の `sqlite3.Connection.backup()` によるホットスナップショット化、複合仕訳の総勘定元帳完全集計、並行期間警告、および伝票 UI の状態・キー同期を改善。
 
 ---
 Copyright (C) 2026 合同会社ぼっち (bottiLLC). All rights reserved.
