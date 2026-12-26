@@ -42,7 +42,9 @@ def test_app_main_navigation_executes_without_exception() -> None:
     assert len(at.sidebar) >= 1
 
 
-def test_journal_view_interactions_renders_essential_widgets() -> None:
+def test_journal_view_interactions_renders_essential_widgets(
+    clean_db: None,
+) -> None:
     """Verify journal workspace renders tabs, inputs, and form elements."""
     # Arrange
     at = AppTest.from_file(
@@ -86,7 +88,9 @@ def test_evidence_mime_resolver_and_popup_builder() -> None:
     assert "application/pdf" in html
 
 
-def test_ledger_view_interactions_renders_essential_widgets() -> None:
+def test_ledger_view_interactions_renders_essential_widgets(
+    clean_db: None,
+) -> None:
     """Verify ledger workspace renders trial balance, general ledger, and reports."""
     # Arrange
     at = AppTest.from_file(
@@ -103,7 +107,9 @@ def test_ledger_view_interactions_renders_essential_widgets() -> None:
     assert len(at.selectbox) >= 1
 
 
-def test_master_view_interactions_renders_essential_widgets() -> None:
+def test_master_view_interactions_renders_essential_widgets(
+    clean_db: None,
+) -> None:
     """Verify master workspace renders corporate profile, fiscal periods, and editors."""
     # Arrange
     at = AppTest.from_file(
@@ -174,7 +180,9 @@ def test_format_counterparty_validation_error_insufficient_digits() -> None:
         assert "'123456789'" in msg
 
 
-def test_master_view_counterparty_commit_persists_to_database() -> None:
+def test_master_view_counterparty_commit_persists_to_database(
+    clean_db: None,
+) -> None:
     """Verify that clicking save button in counterparty master editor correctly persists new entries to DB."""
     from app.core_foundation import run_async, DI
 
@@ -218,7 +226,9 @@ def test_master_view_counterparty_commit_persists_to_database() -> None:
     assert saved_cp.invoice_number == test_invoice
 
 
-def test_master_view_account_edit_and_add_commit_persists_to_database() -> None:
+def test_master_view_account_edit_and_add_commit_persists_to_database(
+    clean_db: None,
+) -> None:
     """Verify modifying an initial FIXED_LIABILITY account and adding a new account succeed without AccountType error."""
     from app.core_foundation import DI, run_async
     from app.domain_contracts import Account, AccountType
@@ -688,7 +698,9 @@ async def test_journal_history_cancellation_filtering_isolates_cancelled_pairs(
         assert filtered[0].description == "有効な売上"
 
 
-def test_ledger_view_renders_single_click_pdf_download_button() -> None:
+def test_ledger_view_renders_single_click_pdf_download_button(
+    clean_db: None,
+) -> None:
     """Verify ledger_view exposes a single-click PDF出力 download button instead of two-step PDF生成."""
     from app.core_foundation import run_async
     from app.ui.design_system import COLOR_SUCCESS
@@ -723,7 +735,9 @@ def test_ledger_view_renders_single_click_pdf_download_button() -> None:
     assert "PDF生成" not in button_labels
 
 
-def test_master_batch_delete_requires_two_step_confirmation() -> None:
+def test_master_batch_delete_requires_two_step_confirmation(
+    clean_db: None,
+) -> None:
     """Verify batch delete opens confirmation dialog before removing selected counterparty."""
     from app.core_foundation import run_async
 
@@ -793,7 +807,9 @@ def test_app_version_matches_pyproject() -> None:
     assert app.__version__ == APP_VERSION == data["project"]["version"] == "1.2.2"
 
 
-def test_audit_master_account_batch_delete_prevalidates_protected_accounts() -> None:
+def test_audit_master_account_batch_delete_prevalidates_protected_accounts(
+    clean_db: None,
+) -> None:
     """H-4: Verify batch account deletion blocks protected 3120 without deleting sibling accounts."""
     from app.core_foundation import run_async
     from app.domain_contracts import Account, AccountType

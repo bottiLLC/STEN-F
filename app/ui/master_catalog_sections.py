@@ -130,7 +130,11 @@ def _open_batch_delete_dialog(
             async with DI.get_master_service() as ms:
                 return await delete_handler(ms, selected_ids)
 
-        err_msg = run_async(execute_delete())
+        try:
+            err_msg = run_async(execute_delete())
+        except Exception as err:
+            st.error(f"削除処理に失敗しました: {err}")
+            return
         if err_msg:
             st.error(err_msg)
             return
@@ -341,7 +345,8 @@ def render_accounts_section(accounts: list[Account]) -> None:
             return "\n".join(errors)
 
         for target_id in target_ids:
-            await ms.delete_account(target_id)
+            await ms.delete_account(target_id, auto_commit=False)
+        await ms.commit()
         return None
 
     _render_master_editor_section(
@@ -410,7 +415,8 @@ def render_counterparties_section(
 
     async def delete_cps(ms: MasterService, target_ids: list[int]) -> str | None:
         for target_id in target_ids:
-            await ms.delete_counterparty(target_id)
+            await ms.delete_counterparty(target_id, auto_commit=False)
+        await ms.commit()
         return None
 
     _render_master_editor_section(
@@ -469,7 +475,8 @@ def render_abstracts_section(
 
     async def delete_abstracts(ms: MasterService, target_ids: list[int]) -> str | None:
         for target_id in target_ids:
-            await ms.delete_abstract(target_id)
+            await ms.delete_abstract(target_id, auto_commit=False)
+        await ms.commit()
         return None
 
     _render_master_editor_section(

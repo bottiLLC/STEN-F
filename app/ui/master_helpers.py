@@ -186,19 +186,36 @@ def build_counterparty_commit_plan(
     to_save: list[Counterparty] = []
     errors: list[str] = []
 
-    for row in added:
+    for idx, row in enumerate(added):
         cp_name = clean_editor_text(row.get("name"))
-        if not cp_name:
-            continue
+        cp_kana = clean_editor_text(row.get("name_kana"))
+        cp_trade = clean_editor_text(row.get("trade_name"))
+        raw_inv = clean_editor_text(row.get("invoice_number"))
         deb_label = clean_editor_text(row.get("debit_account"))
         cred_label = clean_editor_text(row.get("credit_account"))
-        raw_inv = clean_editor_text(row.get("invoice_number"))
+        desc_tpl = clean_editor_text(row.get("description_template"))
+        if not any(
+            v is not None
+            for v in (
+                cp_name,
+                cp_kana,
+                cp_trade,
+                raw_inv,
+                deb_label,
+                cred_label,
+                desc_tpl,
+            )
+        ):
+            continue
+        if not cp_name:
+            errors.append(f"追加行 {idx + 1}: 会社名を入力してください。")
+            continue
         try:
             to_save.append(
                 Counterparty(
                     name=cp_name,
-                    name_kana=clean_editor_text(row.get("name_kana")),
-                    trade_name=clean_editor_text(row.get("trade_name")),
+                    name_kana=cp_kana,
+                    trade_name=cp_trade,
                     invoice_number=raw_inv,
                     debit_account_id=acc_label_to_id.get(deb_label)
                     if deb_label
@@ -206,9 +223,7 @@ def build_counterparty_commit_plan(
                     credit_account_id=acc_label_to_id.get(cred_label)
                     if cred_label
                     else None,
-                    description_template=clean_editor_text(
-                        row.get("description_template")
-                    ),
+                    description_template=desc_tpl,
                 )
             )
         except (ValidationError, ValueError) as err:
@@ -218,6 +233,9 @@ def build_counterparty_commit_plan(
     for pk, chg in edited.items():
         cur = cp_by_id.get(pk)
         if not cur:
+            continue
+        if "name" in chg and clean_editor_text(chg.get("name")) is None:
+            errors.append(f"取引先「{cur.name}」: 会社名を入力してください。")
             continue
         deb_label = clean_editor_text(
             chg.get("debit_account", acc_id_to_label.get(cur.debit_account_id, ""))

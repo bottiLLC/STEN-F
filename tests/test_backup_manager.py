@@ -289,7 +289,7 @@ def test_run_backup_atomic_move_failure(
     monkeypatch.setattr(backup_manager, "get_backup_dir", lambda: dest_dir)
 
     # Act
-    with patch("shutil.move", side_effect=OSError("Disk full")):
+    with patch("os.replace", side_effect=OSError("Disk full")):
         result = run_backup(app_name="sten_f", source_dir=str(source_dir))
 
     # Assert
@@ -588,3 +588,31 @@ def test_run_backup_snapshots_live_wal_sqlite_database(
 
     assert integrity == "ok"
     assert rows == [("uncheckpointed_wal_row",)]
+
+
+def test_set_backup_dir_rejects_empty_and_data_parent_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify set_backup_dir blocks blank strings, ./data, and ancestor directories."""
+    monkeypatch.setattr(backup_manager, "_CONFIG_FILE", tmp_path / "backup_config.json")
+    assert set_backup_dir("")["success"] is False
+    assert set_backup_dir("   ")["success"] is False
+    assert set_backup_dir(str(backup_manager._ROOT))["success"] is False
+    assert set_backup_dir(str(backup_manager._ROOT / "data"))["success"] is False
+
+
+def test_run_backup_rejects_zero_archived_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify run_backup fails instead of reporting success on an empty ZIP."""
+    source_dir = tmp_path / "data"
+    source_dir.mkdir()
+    cfg_file = source_dir / "backup_config.json"
+    cfg_file.write_text("{}", encoding="utf-8")
+    backup_dir = tmp_path / "backups"
+    monkeypatch.setattr(backup_manager, "_CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(backup_manager, "get_backup_dir", lambda: backup_dir)
+
+    res = run_backup(app_name="empty", source_dir=str(source_dir))
+    assert res["success"] is False
+    assert "0件" in str(res["message"])

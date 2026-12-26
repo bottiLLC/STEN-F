@@ -1,40 +1,40 @@
 #!/usr/bin/env bash
 cd "$(dirname "$0")"
 
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
 echo "==================================================="
-echo "  STEN-F Launcher (Mac/Linux / Python-only Env)"
+echo "  STEN-F Launcher (Mac/Linux)"
 echo "==================================================="
 echo ""
 
-# 1. Auto-detect Python
-if ! command -v python3 &> /dev/null && ! command -v python &> /dev/null; then
-    echo "[ERROR] Python is not installed or not in PATH."
-    read -p "Press [Enter] key to exit..."
-    exit 1
-fi
-
-PYTHON_CMD="python3"
-if ! command -v python3 &> /dev/null; then
-    PYTHON_CMD="python"
-fi
-
-# 2. Bootstrap 'uv' via Python pip if missing
+# 1. Detect or bootstrap 'uv' (avoids PEP 668 pip errors on Homebrew / Ubuntu 24.04+)
 if ! command -v uv &> /dev/null; then
-    echo "[INFO] 'uv' package manager not found. Bootstrapping via pip..."
-    $PYTHON_CMD -m pip install --upgrade pip >/dev/null 2>&1
-    $PYTHON_CMD -m pip install uv
+    echo "[INFO] 'uv' package manager not found. Installing standalone uv..."
+    if command -v curl &> /dev/null; then
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+    elif command -v wget &> /dev/null; then
+        wget -qO- https://astral.sh/uv/install.sh | sh
+    else
+        echo "[ERROR] Neither 'uv' nor 'curl'/'wget' is available. Please install uv first."
+        read -p "Press [Enter] key to exit..."
+        exit 1
+    fi
     if [ $? -ne 0 ]; then
         echo "[ERROR] Failed to install 'uv'."
+        read -p "Press [Enter] key to exit..."
+        exit 1
+    fi
+    export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+    if ! command -v uv &> /dev/null; then
+        echo "[ERROR] 'uv' was installed but could not be found in PATH."
         read -p "Press [Enter] key to exit..."
         exit 1
     fi
     echo "[INFO] 'uv' installed successfully."
 fi
 
-# Ensure local bin is in PATH for Mac/Linux just in case pip installed it there
-export PATH="$HOME/.local/bin:$PATH"
-
-# 3. Auto-detect Python entry point
+# 2. Auto-detect Python entry point
 ENTRY_POINT=""
 for file in app.py main.py src/app.py; do
     if [ -f "$file" ]; then
@@ -49,18 +49,18 @@ if [ -z "$ENTRY_POINT" ]; then
     exit 1
 fi
 
-# 4. Auto-create .venv and sync package dependencies
-if [ ! -d ".venv" ]; then
-    echo "[INFO] Creating virtual environment..."
-    uv venv
-fi
-
+# 3. Sync package dependencies (uv manages .venv and Python version automatically)
 if [ -f "pyproject.toml" ]; then
     echo "[INFO] Syncing dependencies..."
     uv sync
+    if [ $? -ne 0 ]; then
+        echo "[ERROR] Failed to sync dependencies."
+        read -p "Press [Enter] key to exit..."
+        exit 1
+    fi
 fi
 
-# 5. Launch Application
+# 4. Launch Application
 echo ""
 echo "[INFO] Launching $ENTRY_POINT with Streamlit ..."
 echo ""

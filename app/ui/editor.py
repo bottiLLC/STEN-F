@@ -49,7 +49,6 @@ def _extract_editor_deltas(
     df: pd.DataFrame,
     pk_column: str,
     current_key: str,
-    pending_key: str,
 ) -> _EditorPendingDelta:
     """Extract added, edited, and deleted deltas mapped to primary keys."""
     state = st.session_state.get(current_key, {})
@@ -72,18 +71,6 @@ def _extract_editor_deltas(
     )
     added_list = [{k: v for k, v in r.items() if k != "selected"} for r in raw_added]
 
-    if added_list or pk_edited_map or pk_deleted_list:
-        st.session_state[pending_key] = {
-            "added": added_list,
-            "edited": pk_edited_map,
-            "deleted": pk_deleted_list,
-        }
-    elif pending_key in st.session_state:
-        pending = st.session_state[pending_key]
-        added_list = pending.get("added", [])
-        pk_edited_map = pending.get("edited", {})
-        pk_deleted_list = pending.get("deleted", [])
-
     return _EditorPendingDelta(
         added=added_list,
         edited=pk_edited_map,
@@ -94,7 +81,6 @@ def _extract_editor_deltas(
 def _render_editor_action_bar(
     current_key: str,
     version_key: str,
-    pending_key: str,
     delta: _EditorPendingDelta,
     on_commit: Callable[
         [list[dict[str, Any]], dict[Any, dict[str, Any]], list[Any]], Any
@@ -116,7 +102,6 @@ def _render_editor_action_bar(
                 width="content",
                 help="保存されていない追加・編集・削除を破棄して元の状態に戻します",
             ):
-                st.session_state.pop(pending_key, None)
                 st.session_state[version_key] += 1
                 st.toast("編集内容を取り消しました", icon=":material/undo:")
                 st.rerun()
@@ -135,7 +120,6 @@ def _render_editor_action_bar(
                     st.error(f"変更の保存に失敗しました: {err}")
                     return
 
-                st.session_state.pop(pending_key, None)
                 st.session_state[version_key] += 1
                 st.toast("変更を保存しました", icon=":material/check:")
                 st.rerun()
@@ -176,7 +160,6 @@ def render_accounting_editor(
         st.session_state[version_key] = 0
 
     current_key = f"{base_key}_v{st.session_state[version_key]}"
-    pending_key = f"{current_key}_pending"
 
     edited_df = st.data_editor(
         df,
@@ -189,12 +172,11 @@ def render_accounting_editor(
         key=current_key,
     )
 
-    delta = _extract_editor_deltas(df, pk_column, current_key, pending_key)
+    delta = _extract_editor_deltas(df, pk_column, current_key)
     if on_commit and delta.has_changes:
         _render_editor_action_bar(
             current_key,
             version_key,
-            pending_key,
             delta,
             on_commit,
         )

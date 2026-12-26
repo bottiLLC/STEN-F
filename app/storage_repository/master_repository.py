@@ -110,13 +110,17 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         await self.session.commit()
 
     async def get_system_settings(self) -> SystemSettings:
-        """Fetch singleton system configuration row.
+        """Fetch singleton system configuration row without write side effects.
 
         Returns:
             SystemSettings domain instance.
         """
-        res = await self.session.execute(select(SystemTable).limit(1))
-        row = res.scalar_one_or_none() or await self._save_and_refresh(SystemTable())
+        res = await self.session.execute(
+            select(SystemTable).order_by(SystemTable.id).limit(1)
+        )
+        row = res.scalar_one_or_none()
+        if row is None:
+            return SystemSettings()
         return SystemSettings.model_validate(row)
 
     async def save_system_settings(self, stg: SystemSettings) -> SystemSettings:
@@ -128,8 +132,10 @@ class SQLAlchemyMasterRepository(IMasterRepository):
         Returns:
             Persisted SystemSettings instance.
         """
-        res = await self.session.execute(select(SystemTable).limit(1))
-        row = res.scalar_one_or_none() or SystemTable()
+        res = await self.session.execute(
+            select(SystemTable).order_by(SystemTable.id).limit(1)
+        )
+        row = res.scalar_one_or_none() or SystemTable(id=1)
         if "ai_api_key" in stg.model_fields_set or stg.ai_api_key is not None:
             row.ai_api_key = stg.ai_api_key
         if "backup_path" in stg.model_fields_set or stg.backup_path is not None:
@@ -363,7 +369,10 @@ class SQLAlchemyMasterRepository(IMasterRepository):
             is_collision_merge = row is not None
         if not row and cp.name:
             res = await self.session.execute(
-                select(CounterpartyTable).where(CounterpartyTable.name == cp.name)
+                select(CounterpartyTable)
+                .where(CounterpartyTable.name == cp.name)
+                .order_by(CounterpartyTable.id)
+                .limit(1)
             )
             row = res.scalar_one_or_none()
             is_collision_merge = row is not None
@@ -464,10 +473,16 @@ async def seed_accounts_with_service(service: IMasterRepository) -> None:
     """
     existing = await service.get_accounts()
     existing_codes = {acc.code for acc in existing}
+    existing_names = {acc.name for acc in existing}
     added_count = 0
     for acc_data in DEFAULT_ACCOUNTS:
-        if acc_data["code"] not in existing_codes:
+        if (
+            acc_data["code"] not in existing_codes
+            and acc_data["name"] not in existing_names
+        ):
             await service.save_account(Account(**acc_data))
+            existing_codes.add(acc_data["code"])
+            existing_names.add(acc_data["name"])
             added_count += 1
     if added_count > 0:
         log.info("default_accounts_synced", count=added_count)

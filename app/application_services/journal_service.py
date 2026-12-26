@@ -135,13 +135,20 @@ class JournalService:
         return acc_map
 
     async def add_journal_entry(
-        self, transaction: Transaction, *, auto_commit: bool = True
+        self,
+        transaction: Transaction,
+        *,
+        auto_commit: bool = True,
+        allow_system_rollover: bool = False,
+        allow_opening_balance: bool = False,
     ) -> int:
         """Validate and record double-entry journal transaction.
 
         Args:
             transaction: Balanced Transaction domain model.
             auto_commit: Whether to commit immediately or defer to caller unit of work.
+            allow_system_rollover: Internal flag allowing fiscal year closing rollover entries.
+            allow_opening_balance: Internal flag allowing opening balance registration entries.
 
         Returns:
             Database primary key ID of created transaction.
@@ -149,6 +156,19 @@ class JournalService:
         if transaction.reversed_transaction_id is not None:
             raise ValueError(
                 "取消仕訳（赤伝）は reverse_journal_entry 経由で起票してください。"
+            )
+        desc_stripped = (transaction.description or "").strip()
+        if desc_stripped.startswith("[取消:"):
+            raise ValueError(
+                "摘要に予約プレフィックス「[取消:」は使用できません。取消は赤伝起票（reverse_journal_entry）を使用してください。"
+            )
+        if not allow_system_rollover and desc_stripped == "前期繰越":
+            raise ValueError(
+                "摘要「前期繰越」は年度締め処理専用です。手動で期首残高を登録する場合は「期首残高設定」を使用してください。"
+            )
+        if not allow_opening_balance and desc_stripped == "期首残高":
+            raise ValueError(
+                "摘要「期首残高」は期首残高設定専用です。「期首残高設定」画面から登録してください。"
             )
         tx_date = transaction.occurred_at or transaction.date
         if not tx_date:
@@ -221,7 +241,7 @@ class JournalService:
         )
         cancelled_ids = identify_cancelled_transaction_ids(existing_entries)
         if any(
-            tx.description in ("期首残高", "前期繰越")
+            (tx.description or "").strip() in ("期首残高", "前期繰越")
             and tx.id not in cancelled_ids
             and not is_red_slip_transaction(tx)
             for tx in existing_entries
@@ -263,7 +283,8 @@ class JournalService:
                     f"期首残高には貸借対照表（B/S）科目のみ指定できます: {acc.code} {acc.name}"
                 )
         return await self.add_journal_entry(
-            Transaction(occurred_at=opening_date, description="期首残高", lines=lines)
+            Transaction(occurred_at=opening_date, description="期首残高", lines=lines),
+            allow_opening_balance=True,
         )
 
     async def reverse_journal_entry(

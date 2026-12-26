@@ -589,3 +589,32 @@ def test_validate_voucher_editor_lines_flags_incomplete_rows() -> None:
     )
     errs = validate_voucher_editor_lines(df, {"1110: 現金": 1})
     assert len(errs) == 2
+
+
+def test_build_counterparty_commit_plan_rejects_missing_company_name() -> None:
+    """Verify added rows with data but no name and edits clearing name emit errors."""
+    from app.domain_contracts import Counterparty
+    from app.ui.master_helpers import build_counterparty_commit_plan
+
+    existing = [Counterparty(id=1, name="既存取引先", invoice_number="T1234567890123")]
+    plan_add = build_counterparty_commit_plan(
+        added=[{"name": "", "invoice_number": "T9999999999999"}],
+        edited={},
+        deleted=[],
+        existing_cps=existing,
+        acc_label_to_id={},
+        acc_id_to_label={},
+    )
+    assert plan_add.to_save == []
+    assert any("会社名を入力してください" in e for e in plan_add.errors)
+
+    plan_edit = build_counterparty_commit_plan(
+        added=[],
+        edited={1: {"name": "   "}},
+        deleted=[],
+        existing_cps=existing,
+        acc_label_to_id={},
+        acc_id_to_label={},
+    )
+    assert plan_edit.to_save == []
+    assert any("会社名を入力してください" in e for e in plan_edit.errors)

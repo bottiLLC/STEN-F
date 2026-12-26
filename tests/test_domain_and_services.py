@@ -1057,9 +1057,9 @@ async def test_reverse_journal_entry_blocks_double_reversal_on_legacy_red_slip_p
         assert cash.id is not None and sales.id is not None
 
     async with container.journal_service_scope() as js:
-        red_id = await js.add_journal_entry(
+        red_id = await js.repository.add_transaction(
             Transaction(
-                occurred_at=date(2026, 2, 1),
+                occurred_at=date(date.today().year, 2, 1),
                 description="[取消: 旧誤入力]",
                 lines=[
                     TransactionLine(account_id=sales.id, debit=500, credit=0),
@@ -1067,6 +1067,7 @@ async def test_reverse_journal_entry_blocks_double_reversal_on_legacy_red_slip_p
                 ],
             )
         )
+        await js.repository.commit()
         with pytest.raises(ValueError, match="取消仕訳（赤伝）"):
             await js.reverse_journal_entry(red_id, reason="二重取消試行")
 
@@ -1076,13 +1077,14 @@ async def test_delete_fiscal_year_rejects_closed_or_populated_periods(
     container: Container,
 ) -> None:
     """Verify delete_fiscal_year blocks CLOSED periods and OPEN periods containing transactions."""
+    y = date.today().year
     async with container.master_service_scope() as ms:
         await seed_accounts_with_service(ms.repository)
         fy_closed = await ms.save_fiscal_year(
             FiscalYear(
                 name="確定済期",
-                start_date=date(2024, 1, 1),
-                end_date=date(2024, 12, 31),
+                start_date=date(y - 2, 1, 1),
+                end_date=date(y - 2, 12, 31),
                 status="CLOSED",
                 period_number=1,
             )
@@ -1090,8 +1092,8 @@ async def test_delete_fiscal_year_rejects_closed_or_populated_periods(
         fy_open = await ms.save_fiscal_year(
             FiscalYear(
                 name="仕訳あり期",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=date(y - 1, 1, 1),
+                end_date=date(y - 1, 12, 31),
                 status="OPEN",
                 period_number=2,
             )
@@ -1099,8 +1101,8 @@ async def test_delete_fiscal_year_rejects_closed_or_populated_periods(
         fy_empty = await ms.save_fiscal_year(
             FiscalYear(
                 name="空の期",
-                start_date=date(2027, 1, 1),
-                end_date=date(2027, 12, 31),
+                start_date=date(y + 1, 1, 1),
+                end_date=date(y + 1, 12, 31),
                 status="OPEN",
                 period_number=3,
             )
@@ -1528,7 +1530,7 @@ async def test_audit_protected_re_rename_duplicate_cp_and_chronological_open_fy(
                 name="FY2021",
                 start_date=date(2021, 1, 1),
                 end_date=date(2021, 12, 31),
-                status="OPEN",
+                status="CLOSED",
                 period_number=11,
             )
         )
@@ -1537,3 +1539,119 @@ async def test_audit_protected_re_rename_duplicate_cp_and_chronological_open_fy(
     async with container.fiscal_year_service_scope() as fys_svc:
         with pytest.raises(ValueError, match="開始日"):
             await fys_svc.close_fiscal_year(fy0.id)
+
+
+@pytest.mark.asyncio
+async def test_reserved_descriptions_and_out_of_order_close_guards(
+    container: Container,
+) -> None:
+    """Verify reserved journal descriptions are blocked and earlier OPEN FY prevents closing newer FY."""
+    today = date.today()
+    async with container.master_service_scope() as ms:
+        await seed_accounts_with_service(ms.repository)
+        accs = await ms.get_accounts()
+        cash = next(a for a in accs if a.code == "1110")
+        sales = next(a for a in accs if a.code == "4110")
+        assert cash.id is not None and sales.id is not None
+        fy_next = await ms.save_fiscal_year(
+            FiscalYear(
+                name=f"FY{today.year + 1}",
+                start_date=date(today.year + 1, 1, 1),
+                end_date=date(today.year + 1, 12, 31),
+                status="OPEN",
+                period_number=2,
+            )
+        )
+        assert fy_next.id is not None
+
+    async with container.journal_service_scope() as js:
+        for bad_desc in ("前期繰越", "期首残高", "[取消: 偽装] テスト"):
+            with pytest.raises(ValueError):
+                await js.add_journal_entry(
+                    Transaction(
+                        occurred_at=date(today.year, 3, 1),
+                        description=bad_desc,
+                        lines=[
+                            TransactionLine(account_id=cash.id, debit=100, credit=0),
+                            TransactionLine(account_id=sales.id, debit=0, credit=100),
+                        ],
+                    )
+                )
+
+    async with container.fiscal_year_service_scope() as fys_svc:
+        with pytest.raises(ValueError, match="未締め（OPEN）"):
+            await fys_svc.close_fiscal_year(fy_next.id)
+
+
+@pytest.mark.asyncio
+async def test_repository_guards_and_seed_name_dedup(container: Container) -> None:
+    """Verify seed skips renamed-code duplicates, settings getter does not write, and reverse guards deleted/red slips."""
+    today = date.today()
+    async with container.master_service_scope() as ms:
+        await seed_accounts_with_service(ms.repository)
+        accs = await ms.get_accounts()
+        cash = next(a for a in accs if a.code == "1110")
+        sales = next(a for a in accs if a.code == "4110")
+        deposit = next(a for a in accs if a.code == "1130")
+        deposit.code = "1131"
+        await ms.save_account(deposit)
+
+        await seed_accounts_with_service(ms.repository)
+        after = await ms.get_accounts()
+        assert sum(1 for a in after if a.name == "普通預金") == 1
+
+        settings_obj = await ms.repository.get_system_settings()
+        assert settings_obj.ai_api_key is None
+        assert cash.id is not None and sales.id is not None
+
+    async with container.journal_service_scope() as js:
+        tx_id = await js.repository.add_transaction(
+            Transaction(
+                occurred_at=date(today.year, 4, 1),
+                description="flush check",
+                lines=[
+                    TransactionLine(account_id=cash.id, debit=500, credit=0),
+                    TransactionLine(account_id=sales.id, debit=0, credit=500),
+                ],
+            )
+        )
+        # Reading in same session before commit must succeed and include flushed lines.
+        in_tx = await js.repository.get_transactions(include_relationships=True)
+        matched = next(t for t in in_tx if t.id == tx_id)
+        assert len(matched.lines) == 2
+        assert matched.lines[0].account is not None
+        await js.repository.commit()
+
+        red_id = await js.reverse_journal_entry(tx_id, reason="テスト取消")
+        with pytest.raises(ValueError, match="再度取り消すことはできません"):
+            await js.repository.reverse_transaction(red_id, reason="二重")
+
+
+@pytest.mark.asyncio
+async def test_local_file_service_security_and_name_bounds(tmp_path: Path) -> None:
+    """Verify LocalFileService blocks traversal reads/writes, normalizes empty ext, and caps long names."""
+    from app.file_storage_service import LocalFileService
+
+    outside = tmp_path / "secret.env"
+    outside.write_text("SECRET=1", encoding="utf-8")
+    svc = LocalFileService(base_dir=tmp_path)
+
+    assert svc.resolve_evidence_path(str(outside)) is None
+    assert svc.resolve_evidence_path("../secret.env") is None
+
+    with pytest.raises(ValueError, match="許可されていないファイル拡張子"):
+        await svc.save_evidence_for_transaction(
+            b"evil", amount=100, corp_name="テスト", extension="/../../evil.txt"
+        )
+
+    saved_empty_ext = await svc.save_evidence_for_transaction(
+        b"%PDF-1.4",
+        date_obj=date(2026, 5, 1),
+        amount=100,
+        corp_name="A" * 200,
+        extension="",
+    )
+    assert saved_empty_ext.endswith(".pdf")
+    resolved = svc.resolve_evidence_path(saved_empty_ext)
+    assert resolved is not None and resolved.exists()
+    assert len(Path(saved_empty_ext).name) < 120

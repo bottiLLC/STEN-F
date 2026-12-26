@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 from datetime import date
+import hashlib
 import io
 from pathlib import Path
 import pandas as pd
@@ -353,13 +354,16 @@ def render_journal_history_section(
     }
     disabled_cols = [c for c in df_display.columns if c != "選択"]
     hist_ver = int(st.session_state.get("hist_journal_editor_version", 0))
+    ids_sig = hashlib.sha256(
+        ",".join(str(x) for x in df_display["id"]).encode("utf-8")
+    ).hexdigest()[:8]
     edited_df = st.data_editor(
         df_display,
         column_config=col_cfg,
         disabled=disabled_cols,
         hide_index=True,
         width="stretch",
-        key=f"hist_journal_editor_v{hist_ver}",
+        key=f"hist_journal_editor_v{hist_ver}_{s_date}_{e_date}_{int(evidence_only)}_{int(exclude_cancelled)}_{ids_sig}",
     )
 
     st.divider()

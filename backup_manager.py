@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 from typing import Final
+import uuid
 import zipfile
 
 _ROOT: Final[Path] = Path(__file__).resolve().parent
@@ -48,7 +49,18 @@ def set_backup_dir(target_dir: str) -> dict[str, str | bool]:
     Returns:
         Dictionary containing success flag and user-facing status message.
     """
+    if not target_dir or not target_dir.strip():
+        return {
+            "success": False,
+            "message": "保存先パスが空です。有効なフォルダパスを指定してください。",
+        }
     path = Path(target_dir).resolve()
+    data_dir = (_ROOT / "data").resolve()
+    if path == data_dir or data_dir.is_relative_to(path):
+        return {
+            "success": False,
+            "message": "バックアップ先にデータディレクトリまたはその親フォルダは指定できません。",
+        }
     try:
         path.mkdir(parents=True, exist_ok=True)
         _CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -74,43 +86,73 @@ def run_backup(
     Returns:
         Dictionary containing success status, archive metadata, and feedback message.
     """
+    now = datetime.now(UTC).astimezone()
+    ts_display = now.strftime("%Y-%m-%d %H:%M:%S")
     source_path = (
         Path(source_dir).resolve() if source_dir else (_ROOT / "data").resolve()
     )
 
     # 1. Interlock: Source presence
-    if not source_path.exists() or not any(source_path.iterdir()):
+    try:
+        if (
+            not source_path.exists()
+            or not source_path.is_dir()
+            or not any(source_path.iterdir())
+        ):
+            return {
+                "success": False,
+                "message": f"バックアップ対象が存在しないか空欄です: {source_path}",
+                "timestamp": ts_display,
+            }
+    except OSError as e:
         return {
             "success": False,
-            "message": f"バックアップ対象が存在しないか空欄です: {source_path}",
-            "timestamp": datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+            "message": f"バックアップ対象の読み取りに失敗しました: {e!s}",
+            "timestamp": ts_display,
         }
 
     # 2. Interlock: Destination resolution
     backup_dir = get_backup_dir()
+    resolved_backup_dir = backup_dir.resolve()
+    if source_path.is_relative_to(resolved_backup_dir):
+        return {
+            "success": False,
+            "message": f"バックアップ先にデータディレクトリまたはその親フォルダは指定できません: {resolved_backup_dir}",
+            "timestamp": ts_display,
+        }
     try:
         backup_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         return {
             "success": False,
             "message": f"保存先フォルダの作成に失敗しました: {e!s}",
-            "timestamp": datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": ts_display,
         }
 
-    now = datetime.now(UTC).astimezone()
     timestamp_str = now.strftime("%Y%m%d_%H%M%S")
     zip_filename = f"{app_name}_backup_{timestamp_str}.zip"
     final_destination = backup_dir / zip_filename
+    if final_destination.exists():
+        zip_filename = f"{app_name}_backup_{timestamp_str}_{uuid.uuid4().hex[:6]}.zip"
+        final_destination = backup_dir / zip_filename
 
     # 3. Atomic processing in temp directory
-    resolved_backup_dir = backup_dir.resolve()
     resolved_config_file = _CONFIG_FILE.resolve()
+    archived_count = 0
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_zip = Path(tmp_dir) / zip_filename
         snap_root = Path(tmp_dir) / "_sqlite_snap"
 
-        all_files = [p for p in source_path.rglob("*") if p.is_file()]
+        try:
+            all_files = [p for p in source_path.rglob("*") if p.is_file()]
+        except OSError as e:
+            return {
+                "success": False,
+                "message": f"バックアップ対象ファイルの列挙に失敗しました: {e!s}",
+                "timestamp": ts_display,
+            }
+
         db_sidecars = {
             Path(f"{p.resolve()}{ext}")
             for p in all_files
@@ -118,39 +160,55 @@ def run_backup(
             for ext in ("-wal", "-shm")
         }
 
-        with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for file_path in all_files:
-                # Exclude backup config file, backup destination folder, and SQLite WAL/SHM sidecars
-                resolved_file = file_path.resolve()
-                if resolved_file == resolved_config_file:
-                    continue
-                if resolved_file.is_relative_to(resolved_backup_dir):
-                    continue
-                if resolved_file in db_sidecars:
-                    continue
-
-                rel_path = file_path.relative_to(source_path)
-                if file_path.suffix.lower() in (".db", ".sqlite3"):
-                    snap_path = snap_root / rel_path
-                    snap_path.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        with (
-                            closing(
-                                sqlite3.connect(str(file_path), timeout=10.0)
-                            ) as src_conn,
-                            closing(sqlite3.connect(str(snap_path))) as dst_conn,
-                        ):
-                            src_conn.backup(dst_conn)
-                        zipf.write(snap_path, rel_path)
+        try:
+            with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
+                for file_path in all_files:
+                    # Exclude backup config file, backup destination folder, and SQLite WAL/SHM sidecars
+                    resolved_file = file_path.resolve()
+                    if resolved_file == resolved_config_file:
                         continue
-                    except sqlite3.DatabaseError as e:
-                        return {
-                            "success": False,
-                            "message": f"SQLiteホットバックアップに失敗しました ({rel_path}): {e!s}",
-                            "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
-                        }
+                    if resolved_file.is_relative_to(resolved_backup_dir):
+                        continue
+                    if resolved_file in db_sidecars:
+                        continue
 
-                zipf.write(file_path, rel_path)
+                    rel_path = file_path.relative_to(source_path)
+                    if file_path.suffix.lower() in (".db", ".sqlite3"):
+                        snap_path = snap_root / rel_path
+                        snap_path.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            with (
+                                closing(
+                                    sqlite3.connect(str(file_path), timeout=10.0)
+                                ) as src_conn,
+                                closing(sqlite3.connect(str(snap_path))) as dst_conn,
+                            ):
+                                src_conn.backup(dst_conn)
+                            zipf.write(snap_path, rel_path)
+                            archived_count += 1
+                            continue
+                        except sqlite3.DatabaseError as e:
+                            return {
+                                "success": False,
+                                "message": f"SQLiteホットバックアップに失敗しました ({rel_path}): {e!s}",
+                                "timestamp": ts_display,
+                            }
+
+                    zipf.write(file_path, rel_path)
+                    archived_count += 1
+        except OSError as e:
+            return {
+                "success": False,
+                "message": f"バックアップアーカイブの作成に失敗しました: {e!s}",
+                "timestamp": ts_display,
+            }
+
+        if archived_count == 0:
+            return {
+                "success": False,
+                "message": "バックアップ対象ファイルが0件のため中止しました。",
+                "timestamp": ts_display,
+            }
 
         # 4. Integrity check (testzip)
         with zipfile.ZipFile(tmp_zip, "r") as zipf:
@@ -159,18 +217,25 @@ def run_backup(
                 return {
                     "success": False,
                     "message": f"整合性チェック失敗（破損検知）: {corrupt}",
-                    "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "timestamp": ts_display,
                 }
 
-        # 5. Atomic move with OS-level error protection
+        # 5. Atomic placement in destination directory (copy to .tmp then os.replace)
         file_size = tmp_zip.stat().st_size
+        dest_tmp = backup_dir / f".{final_destination.name}.tmp"
         try:
-            shutil.move(str(tmp_zip), str(final_destination))
+            shutil.copy2(str(tmp_zip), str(dest_tmp))
+            os.replace(str(dest_tmp), str(final_destination))
         except OSError as e:
+            try:
+                if dest_tmp.exists():
+                    dest_tmp.unlink()
+            except OSError:
+                pass
             return {
                 "success": False,
                 "message": f"バックアップファイルの確定移動に失敗しました: {e!s}",
-                "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": ts_display,
             }
 
     size_str = (
@@ -184,6 +249,6 @@ def run_backup(
         "filename": zip_filename,
         "size": size_str,
         "destination": str(final_destination),
-        "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": ts_display,
         "message": f"バックアップ完了: {zip_filename} ({size_str})",
     }

@@ -13,7 +13,6 @@ from streamlit.testing.v1 import AppTest
 
 from app.ai_ocr_service import match_counterparty_master
 from app.application_services import Container
-from app.core_foundation import DI
 from app.domain_contracts import (
     DEFAULT_ACCOUNTS,
     Account,
@@ -26,7 +25,7 @@ from app.domain_contracts import (
     TransactionLine,
     VendorMasterRecord,
 )
-from app.external_services import PDFService
+from app.external_services import LocalFileService, PDFService
 from app.storage_repository import seed_accounts_with_service
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
@@ -87,8 +86,10 @@ def test_verify_sample_receipt_pdf_exists_and_matches_counterparty_master() -> N
 @pytest.mark.asyncio
 async def test_full_regression_accounting_cycle_all_48_accounts(
     container: Container,
+    tmp_path: Path,
 ) -> None:
     """Execute end-to-end regression verification covering 100% of standard accounts and PDF export."""
+    base_year = date.today().year
     # Step 1: Initialize Database & Seed all 48 default accounts
     async with container.master_service_scope() as ms:
         await seed_accounts_with_service(ms.repository)
@@ -129,22 +130,23 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
 
         # Step 4: Setup Fiscal Year
         existing_fys = await ms.get_fiscal_years()
-        fy_2026 = next(
+        fy_current = next(
             (
                 f
                 for f in existing_fys
-                if f.start_date == date(2026, 1, 1) and f.end_date == date(2026, 12, 31)
+                if f.start_date == date(base_year, 1, 1)
+                and f.end_date == date(base_year, 12, 31)
             ),
             None,
         )
-        if fy_2026:
-            saved_fy = fy_2026
+        if fy_current:
+            saved_fy = fy_current
         else:
             fy = FiscalYear(
-                name="FY2026",
+                name=f"FY{base_year}",
                 period_number=1,
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                start_date=date(base_year, 1, 1),
+                end_date=date(base_year, 12, 31),
                 status="OPEN",
             )
             saved_fy = await ms.save_fiscal_year(fy)
@@ -156,7 +158,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # Opening entry: Assets vs Capital
         await js.add_journal_entry(
             Transaction(
-                occurred_at=date(2026, 1, 1),
+                occurred_at=date(base_year, 1, 1),
                 description="期首残高開始仕訳",
                 lines=[
                     TransactionLine(
@@ -175,7 +177,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # Step 6: Evidence Attachment with synthetic receipt PDF
         pdf_bytes = _SAMPLE_RECEIPT_PDF_BYTES
         receipt_tx = Transaction(
-            occurred_at=date(2026, 6, 2),
+            occurred_at=date(base_year, 6, 2),
             description="十日市場駐車場代",
             counterparty="株式会社アークリンク",
             invoice_number="T5011001046175",
@@ -191,7 +193,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         tx_ocr_id = await js.add_journal_entry_with_evidence(
             receipt_tx,
             pdf_bytes,
-            DI.get_file_service(),
+            LocalFileService(base_dir=tmp_path),
             extension=".pdf",
         )
         assert tx_ocr_id > 0
@@ -200,7 +202,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # 1. Other Current Assets (1120, 1140, 1150, 1160, 1170, 1180, 1190) & Revenue (4110, 4120)
         await js.add_journal_entry(
             Transaction(
-                occurred_at=date(2026, 6, 10),
+                occurred_at=date(base_year, 6, 10),
                 description="売掛金計上・普通預金振替・有価証券取得・仮払・前払・立替・未収",
                 lines=[
                     TransactionLine(
@@ -237,7 +239,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # 2. Fixed & Deferred Assets (1510, 1520, 1530, 1540, 1710, 1720) & Long-term Debt (2510)
         await js.add_journal_entry(
             Transaction(
-                occurred_at=date(2026, 6, 15),
+                occurred_at=date(base_year, 6, 15),
                 description="設備投資・借入・繰延資産",
                 lines=[
                     TransactionLine(
@@ -271,7 +273,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # 3. Liabilities (2110, 2120, 2130, 2140, 2150, 2160, 2170, 2180) & Cost of Sales (5110, 5120)
         await js.add_journal_entry(
             Transaction(
-                occurred_at=date(2026, 7, 1),
+                occurred_at=date(base_year, 7, 1),
                 description="仕入・外注費・各種負債計上",
                 lines=[
                     TransactionLine(
@@ -312,7 +314,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # Note: 6150 was already exercised via the OCR receipt
         await js.add_journal_entry(
             Transaction(
-                occurred_at=date(2026, 7, 25),
+                occurred_at=date(base_year, 7, 25),
                 description="販売管理費一括計上",
                 lines=[
                     TransactionLine(
@@ -358,7 +360,7 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
         # 5. Non-Operating, Taxes, Retained Earnings (7110, 7120, 7130, 7510, 7520, 7530, 9110, 3120)
         await js.add_journal_entry(
             Transaction(
-                occurred_at=date(2026, 12, 28),
+                occurred_at=date(base_year, 12, 28),
                 description="営業外損益・税金・剰余金調整",
                 lines=[
                     TransactionLine(
@@ -444,7 +446,11 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
             report_fy = await ms.get_fiscal_year_by_id(fy_id) or fy
 
         pdf_report_bytes = PDFService.generate_annual_report(
-            corp_profile, report, report_fy, date(2026, 12, 31), date(2027, 2, 28)
+            corp_profile,
+            report,
+            report_fy,
+            date(base_year, 12, 31),
+            date(base_year + 1, 2, 28),
         )
         assert isinstance(pdf_report_bytes, bytes)
         assert len(pdf_report_bytes) > 1000
@@ -454,10 +460,11 @@ async def test_full_regression_accounting_cycle_all_48_accounts(
 
     # Step 11: Fiscal Year Closing & Retained Earnings Rollover
     async with container.fiscal_year_service_scope() as fys:
-        next_fy = await fys.close_fiscal_year(fy_id, next_fy_name="FY2027")
+        next_fy_name = f"FY{base_year + 1}"
+        next_fy = await fys.close_fiscal_year(fy_id, next_fy_name=next_fy_name)
         assert next_fy.status == "OPEN"
         assert next_fy.period_number == 2
-        assert next_fy.name == "FY2027"
+        assert next_fy.name == next_fy_name
 
         # Assert old period is CLOSED
         async with container.master_service_scope() as ms:

@@ -12,7 +12,7 @@ import fitz
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.ai_ocr_service.matching import (
     clean_json_codeblock,
@@ -30,7 +30,35 @@ from app.domain_contracts import (
 )
 
 MatcherFunc = Callable[[int | None, str], bool]
-FormatterFunc = Callable[[str], str]
+FormatterFunc = Callable[[str, str], str]
+
+_RETRYABLE_STATUS_CODES: Final[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
+_RETRYABLE_ERROR_KEYWORDS: Final[tuple[str, ...]] = (
+    "RESOURCE_EXHAUSTED",
+    "RATE_LIMIT",
+    "QUOTA_EXCEEDED",
+    "TOO_MANY_REQUESTS",
+    "DEADLINE_EXCEEDED",
+    "SERVICE_UNAVAILABLE",
+    "UNAVAILABLE",
+    "INTERNAL",
+)
+
+
+def _is_retryable_ocr_error(exc: BaseException) -> bool:
+    """Return True only for transient network, timeout, rate-limit, or 5xx Gemini errors."""
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return True
+    if isinstance(exc, APIError):
+        code = getattr(exc, "code", None)
+        if code in _RETRYABLE_STATUS_CODES:
+            return True
+        if code in (400, 401, 403, 404, 416, 499):
+            return False
+        raw_msg = (getattr(exc, "message", None) or str(exc)).upper()
+        return any(k in raw_msg for k in _RETRYABLE_ERROR_KEYWORDS)
+    return False
+
 
 _API_ERROR_RULES: Final[tuple[tuple[MatcherFunc, FormatterFunc], ...]] = (
     (
@@ -47,20 +75,20 @@ _API_ERROR_RULES: Final[tuple[tuple[MatcherFunc, FormatterFunc], ...]] = (
             or c == 401
             or (c == 400 and "API KEY" in m)
         ),
-        lambda msg: (
+        lambda msg, _mid: (
             f"**Gemini API キーが無効または未設定です**\n\nGoogle AI Studio で取得した有効な API キーが登録されているかご確認ください。\n「マスタ・システム管理」画面の「AI・システム設定」タブ、または `.env` ファイルから再設定できます。\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "PERMISSION_DENIED" in m or c == 403,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**Gemini API へのアクセス権限が拒否されました (403 Forbidden)**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: any(k in m for k in ("NOT_FOUND", "MODEL_NOT_FOUND")) or c == 404,
-        lambda msg: (
-            f"**指定されたAIモデル（`{settings.GEMINI_DEFAULT_MODEL}`）が見つかりません (404 Not Found)**\n\n(詳細エラー: `{msg}`)"
+        lambda msg, mid: (
+            f"**指定されたAIモデル（`{mid}`）が見つかりません (404 Not Found)**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
@@ -76,31 +104,31 @@ _API_ERROR_RULES: Final[tuple[tuple[MatcherFunc, FormatterFunc], ...]] = (
             )
             or c == 429
         ),
-        lambda msg: (
+        lambda msg, _mid: (
             f"**Gemini API の利用上限（クォータ／レート制限）に達しました (429 Too Many Requests)**\n\nしばらく時間をおいてから再試行してください。\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "FAILED_PRECONDITION" in m,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**API リクエストの前提条件が満たされていません (400 Failed Precondition)**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "OUT_OF_RANGE" in m or c == 416,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**リクエストパラメータが許容範囲外です (416 Out of Range)**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "SAFETY" in m or "IMAGE_SAFETY" in m,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**コンテンツ安全フィルターによりリクエストがブロックされました (Safety Blocked)**\n\n画像内容をご確認の上、鮮明な別の画像でお試しください。\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "RECITATION" in m or "IMAGE_RECITATION" in m,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**著作権・引用制限（Recitation）によりリクエストがブロックされました**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
@@ -109,13 +137,13 @@ _API_ERROR_RULES: Final[tuple[tuple[MatcherFunc, FormatterFunc], ...]] = (
             any(k in m for k in ("INVALID_REQUEST", "PARAMETER_UNKNOWN"))
             or (c == 400 and "INVALID_ARGUMENT" in m)
         ),
-        lambda msg: (
+        lambda msg, _mid: (
             f"**API リクエストの形式またはパラメータが不正です (400 Bad Request)**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "DEADLINE_EXCEEDED" in m or c == 504,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**Gemini API 通信がタイムアウトしました (504 Gateway Timeout)**\n\nネットワーク接続をご確認の上、再試行してください。\n(詳細エラー: `{msg}`)"
         ),
     ),
@@ -131,13 +159,13 @@ _API_ERROR_RULES: Final[tuple[tuple[MatcherFunc, FormatterFunc], ...]] = (
                 )
             )
         ),
-        lambda msg: (
+        lambda msg, _mid: (
             f"**Google Gemini サーバー側で一時的な障害が発生しています (500/503 Service Unavailable)**\n\n時間をおいて再試行してください。\n(詳細エラー: `{msg}`)"
         ),
     ),
     (
         lambda c, m: "CANCELLED" in m or c == 499,
-        lambda msg: (
+        lambda msg, _mid: (
             f"**リクエストがクライアント側で中断されました (499 Cancelled)**\n\n(詳細エラー: `{msg}`)"
         ),
     ),
@@ -161,11 +189,11 @@ def _prepare_ocr_payload(file_bytes: bytes, file_type: str) -> tuple[bytes, str]
     fmt = normalize_receipt_file_format(file_type)
     if fmt == "pdf":
         try:
-            doc = fitz.open(stream=file_bytes, filetype="pdf")
-            if len(doc) == 0:
-                raise ValueError("PDFファイルが空（0ページ）です。")
-            pix = doc.load_page(0).get_pixmap(dpi=200, alpha=False)
-            raw_bytes, mime_type = pix.tobytes("png"), "image/png"
+            with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+                if len(doc) == 0:
+                    raise ValueError("PDFファイルが空（0ページ）です。")
+                pix = doc.load_page(0).get_pixmap(dpi=200, alpha=False)
+                raw_bytes, mime_type = pix.tobytes("png"), "image/png"
         except Exception as e:
             raise ValueError(
                 f"PDFファイルの読み込み・レンダリングに失敗しました: {e!s}"
@@ -247,15 +275,18 @@ class GeminiOCRService:
             raise ValueError("アップロードされたファイルが空です。")
 
         opt_bytes, opt_mime = _prepare_ocr_payload(file_bytes, file_type)
-        client = genai.Client(api_key=api_key)
         try:
-            resp = await self._call_gemini_api(
-                client,
-                _OCR_SYSTEM_INSTRUCTION,
-                opt_bytes,
-                opt_mime,
-                model_id=model_id,
-            )
+            with genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=60_000),
+            ) as client:
+                resp = await self._call_gemini_api(
+                    client,
+                    _OCR_SYSTEM_INSTRUCTION,
+                    opt_bytes,
+                    opt_mime,
+                    model_id=model_id,
+                )
             if not resp:
                 raise ValueError("Gemini APIから応答が得られませんでした。")
             try:
@@ -273,7 +304,9 @@ class GeminiOCRService:
             self.log.error(
                 "gemini_api_error", error=str(e), code=getattr(e, "code", None)
             )
-            raise ValueError(self._format_api_error_message(e)) from e
+            raise ValueError(
+                self._format_api_error_message(e, model_id=model_id)
+            ) from e
         except ValueError:
             raise
         except Exception as e:
@@ -283,6 +316,7 @@ class GeminiOCRService:
             ) from e
 
     @retry(
+        retry=retry_if_exception(_is_retryable_ocr_error),
         wait=wait_exponential(multiplier=1, min=2, max=10),
         stop=stop_after_attempt(3),
         reraise=True,
@@ -330,14 +364,17 @@ class GeminiOCRService:
             raise ValueError("Gemini APIから空の応答が返されました。")
         return result
 
-    def _format_api_error_message(self, e: APIError) -> str:
+    def _format_api_error_message(
+        self, e: APIError, model_id: str | None = None
+    ) -> str:
         """Transform low-level Gemini API exception into user-friendly error string."""
         code = getattr(e, "code", None)
         raw_msg = getattr(e, "message", None) or str(e)
         msg_u = raw_msg.upper()
+        resolved_model = model_id or settings.GEMINI_DEFAULT_MODEL
         for matcher, formatter in _API_ERROR_RULES:
             if matcher(code, msg_u):
-                return formatter(raw_msg)
+                return formatter(raw_msg, resolved_model)
         return f"**Gemini API エラー (Code: {code or '不明'})**\n\n{raw_msg}"
 
     _validate_receipt = staticmethod(validate_receipt_structure)

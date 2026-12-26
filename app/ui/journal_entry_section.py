@@ -40,12 +40,21 @@ def _render_ocr_upload_step(form_ver: int) -> Any:
         key=f"journal_file_uploader_{form_ver}",
     )
     if uploaded_file is None:
+        st.session_state["ocr_result"] = None
         st.session_state["ocr_bytes"] = None
         st.session_state["ocr_filename"] = None
         return None
 
     file_bytes = uploaded_file.getvalue()
     file_name = uploaded_file.name
+    prev_filename = st.session_state.get("ocr_filename")
+    prev_bytes = st.session_state.get("ocr_bytes")
+    if prev_filename is not None and (
+        file_name != prev_filename or file_bytes != prev_bytes
+    ):
+        st.session_state["ocr_result"] = None
+        st.session_state["ocr_bytes"] = None
+        st.session_state["ocr_filename"] = None
     is_pdf = file_name.lower().endswith(".pdf")
 
     if is_pdf:
@@ -349,8 +358,8 @@ def render_journal_entry_section(
 ) -> None:
     """Render fragment-scoped OCR upload and double-entry voucher form."""
     form_ver = int(st.session_state.get("journal_entry_form_version", 0))
-    prefill_ver = int(st.session_state.get("voucher_prefill_version", 0))
     uploaded_file = _render_ocr_upload_step(form_ver)
+    prefill_ver = int(st.session_state.get("voucher_prefill_version", 0))
     _render_voucher_entry_step(
         form_ver,
         prefill_ver,

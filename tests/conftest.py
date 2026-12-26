@@ -14,22 +14,53 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import date
+import os
 import pytest
 
+# Must be set before importing app.* so settings.DATABASE_URL never points to live ./data/sten_f.db.
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+
 from app.application_services import Container
+from app.core_foundation import run_async, settings
 from app.domain_contracts import Account, AccountType, Corporation
 from app.storage_repository import Base, engine, init_db
 
 
-@pytest.fixture(scope="function")
-async def container() -> AsyncIterator[Container]:
-    """Provide an isolated Container instance with clean schema and seed data for each test.
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_test_data_dirs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Redirect persistent data directories to an isolated temporary root for the test session."""
+    base = tmp_path_factory.mktemp("sten_f_test_data")
+    data_dir = base / "data"
+    storage_dir = data_dir / "storage"
+    backup_dir = data_dir / "backups"
+    logs_dir = data_dir / "logs"
+    for d in (data_dir, storage_dir, backup_dir, logs_dir):
+        d.mkdir(parents=True, exist_ok=True)
 
-    Yields:
-        Initialized and seeded Container instance.
-    """
+    orig_data = settings.DATA_DIR
+    orig_storage = settings.STORAGE_DIR
+    orig_backup = settings.BACKUP_DIR
+    orig_logs = settings.LOGS_DIR
+
+    settings.DATA_DIR = data_dir
+    settings.STORAGE_DIR = storage_dir
+    settings.BACKUP_DIR = backup_dir
+    settings.LOGS_DIR = logs_dir
+    try:
+        yield
+    finally:
+        settings.DATA_DIR = orig_data
+        settings.STORAGE_DIR = orig_storage
+        settings.BACKUP_DIR = orig_backup
+        settings.LOGS_DIR = orig_logs
+
+
+async def _reset_and_seed_db() -> Container:
+    """Drop and recreate schema, seed default FY and core accounts."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
@@ -70,5 +101,20 @@ async def container() -> AsyncIterator[Container]:
                 description="Sales",
             )
         )
+    return c
 
-    yield c
+
+@pytest.fixture(scope="function")
+def clean_db() -> None:
+    """Synchronously reset schema and seed baseline data for Streamlit AppTest tests."""
+    run_async(_reset_and_seed_db())
+
+
+@pytest.fixture(scope="function")
+async def container() -> AsyncIterator[Container]:
+    """Provide an isolated Container instance with clean schema and seed data for each test.
+
+    Yields:
+        Initialized and seeded Container instance.
+    """
+    yield await _reset_and_seed_db()

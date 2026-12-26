@@ -35,22 +35,58 @@ class _PdfPageContext:
     margin_x: float
     period_number: int
     date_range: str
+    font_name: str
 
 
-def _register_reportlab_fonts() -> None:
-    """Register Japanese font glyph metrics with ReportLab."""
+def _register_reportlab_fonts() -> str:
+    """Register Japanese font glyph metrics with ReportLab and return usable font name."""
+    registered = set(pdfmetrics.getRegisteredFontNames())
     if settings.FONT_PATH and settings.FONT_PATH.exists():
+        if settings.FONT_NAME in registered:
+            return settings.FONT_NAME
         try:
             pdfmetrics.registerFont(TTFont(settings.FONT_NAME, str(settings.FONT_PATH)))
+            return settings.FONT_NAME
         except Exception:
             pass
-    elif settings.FONT_NAME == "HeiseiMin-W3":
-        try:
-            from reportlab.pdfbase import cidfonts
 
-            pdfmetrics.registerFont(cidfonts.UnicodeCIDFont("HeiseiMin-W3"))
-        except Exception:
-            pass
+    fallback_name = "HeiseiMin-W3"
+    if fallback_name not in registered:
+        from reportlab.pdfbase import cidfonts
+
+        pdfmetrics.registerFont(cidfonts.UnicodeCIDFont(fallback_name))
+    return fallback_name
+
+
+def _fit_label_to_width(
+    text: str,
+    font_name: str,
+    font_size: float,
+    max_width: float,
+) -> tuple[str, float]:
+    """Shrink font down to 8pt or ellipsize text so it never overlaps adjacent amounts."""
+    if max_width <= 0:
+        return "", font_size
+    if pdfmetrics.stringWidth(text, font_name, font_size) <= max_width:
+        return text, font_size
+    min_size = 8.0
+    if font_size > min_size:
+        scaled = max(
+            min_size,
+            font_size
+            * (max_width / max(pdfmetrics.stringWidth(text, font_name, font_size), 1)),
+        )
+        if pdfmetrics.stringWidth(text, font_name, scaled) <= max_width:
+            return text, scaled
+        font_size = min_size
+    ellipsis = "…"
+    trimmed = text
+    while (
+        trimmed
+        and pdfmetrics.stringWidth(trimmed + ellipsis, font_name, font_size) > max_width
+    ):
+        trimmed = trimmed[:-1]
+    return (trimmed + ellipsis if trimmed else ellipsis), font_size
 
 
 def _draw_pdf_header(
@@ -61,14 +97,14 @@ def _draw_pdf_header(
 ) -> None:
     """Draw shared statutory header and divider line on an A4 PDF page."""
     c = ctx.canvas
-    c.setFont(settings.FONT_NAME, 16)
+    c.setFont(ctx.font_name, 16)
     c.drawCentredString(
         ctx.width / 2, ctx.height - 25 * mm, f"第{ctx.period_number}期 決算報告書"
     )
-    c.setFont(settings.FONT_NAME, 12)
+    c.setFont(ctx.font_name, 12)
     c.drawCentredString(ctx.width / 2, ctx.height - 32 * mm, subtitle)
     if include_date_range and ctx.date_range:
-        c.setFont(settings.FONT_NAME, 9)
+        c.setFont(ctx.font_name, 9)
         c.drawRightString(
             ctx.width - ctx.margin_x, ctx.height - 33 * mm, ctx.date_range
         )
@@ -87,16 +123,16 @@ def _draw_cover_page(
 ) -> None:
     """Render report cover page with period range and corporate signatory."""
     c = ctx.canvas
-    c.setFont(settings.FONT_NAME, 24)
+    c.setFont(ctx.font_name, 24)
     c.drawCentredString(
         ctx.width / 2, ctx.height - 90 * mm, f"第{ctx.period_number}期 決算報告書"
     )
-    c.setFont(settings.FONT_NAME, 12)
+    c.setFont(ctx.font_name, 12)
     c.drawCentredString(ctx.width / 2, ctx.height - 105 * mm, ctx.date_range)
-    c.setFont(settings.FONT_NAME, 16)
+    c.setFont(ctx.font_name, 16)
     c.drawCentredString(ctx.width / 2, ctx.height - 150 * mm, corp.name)
     if corp.representative_title and corp.representative_name:
-        c.setFont(settings.FONT_NAME, 12)
+        c.setFont(ctx.font_name, 12)
         c.drawCentredString(
             ctx.width / 2,
             ctx.height - 160 * mm,
@@ -131,6 +167,7 @@ def _append_bs_section_lines(
 
 def _draw_bs_column_line(
     c: canvas.Canvas,
+    font_name: str,
     line: _BsLine,
     x_header: float,
     x_label: float,
@@ -139,19 +176,27 @@ def _draw_bs_column_line(
 ) -> None:
     """Render a single structured Balance Sheet row at exact coordinates."""
     if line.kind == "header":
-        c.setFont(settings.FONT_NAME, 11)
+        c.setFont(font_name, 11)
         c.drawString(x_header, y, line.label)
     elif line.kind == "rule":
         c.line(x_label, y + 2 * mm, x_value, y + 2 * mm)
     else:
-        c.setFont(settings.FONT_NAME, 10)
-        c.drawString(x_label, y, line.label)
+        formatted = ""
         if line.amount is not None:
             formatted = (
                 f"△{abs(line.amount):,}"
                 if line.label == "当期純損失" and line.amount < 0
                 else f"{line.amount:,}"
             )
+        val_w = pdfmetrics.stringWidth(formatted, font_name, 10) if formatted else 0.0
+        max_label_w = (x_value - x_label) - val_w - (3 * mm if formatted else 0.0)
+        display_label, label_size = _fit_label_to_width(
+            line.label, font_name, 10.0, max_label_w
+        )
+        c.setFont(font_name, label_size)
+        c.drawString(x_label, y, display_label)
+        if formatted:
+            c.setFont(font_name, 10)
             c.drawRightString(x_value, y, formatted)
 
 
@@ -222,11 +267,11 @@ def _draw_balance_sheet_page(
             cy = y_top - (row_idx * row_step)
             if row_idx < len(l_slice):
                 _draw_bs_column_line(
-                    c, l_slice[row_idx], 30 * mm, 35 * mm, 100 * mm, cy
+                    c, ctx.font_name, l_slice[row_idx], 22 * mm, 25 * mm, 101 * mm, cy
                 )
             if row_idx < len(r_slice):
                 _draw_bs_column_line(
-                    c, r_slice[row_idx], 110 * mm, 115 * mm, 180 * mm, cy
+                    c, ctx.font_name, r_slice[row_idx], 109 * mm, 112 * mm, 188 * mm, cy
                 )
         if page_idx < page_count - 1:
             c.showPage()
@@ -238,14 +283,14 @@ def _draw_balance_sheet_page(
         _draw_pdf_header(ctx, "貸借対照表 (続)")
         grand_total_y = ctx.height - 50 * mm
     rule_y = grand_total_y + 6 * mm
-    c.setFont(settings.FONT_NAME, 11)
-    c.line(35 * mm, rule_y, 100 * mm, rule_y)
-    c.drawString(35 * mm, grand_total_y, "資産合計")
-    c.drawRightString(100 * mm, grand_total_y, f"{rpt.total_assets:,}")
-    c.line(115 * mm, rule_y, 180 * mm, rule_y)
-    c.drawString(115 * mm, grand_total_y, "負債・純資産合計")
+    c.setFont(ctx.font_name, 11)
+    c.line(25 * mm, rule_y, 101 * mm, rule_y)
+    c.drawString(25 * mm, grand_total_y, "資産合計")
+    c.drawRightString(101 * mm, grand_total_y, f"{rpt.total_assets:,}")
+    c.line(112 * mm, rule_y, 188 * mm, rule_y)
+    c.drawString(112 * mm, grand_total_y, "負債・純資産合計")
     c.drawRightString(
-        180 * mm, grand_total_y, f"{rpt.total_liabilities + rpt.total_equity:,}"
+        188 * mm, grand_total_y, f"{rpt.total_liabilities + rpt.total_equity:,}"
     )
     c.showPage()
 
@@ -271,17 +316,17 @@ def _draw_profit_and_loss_pages(
         active_rows = [r for r in sec.rows if r.balance != 0]
         ensure_space(12 * mm)
 
-        c.setFont(settings.FONT_NAME, 10.5)
+        c.setFont(ctx.font_name, 10.5)
         c.drawString(xl - 5 * mm, y, sec.title)
         y -= 5 * mm
         for r in active_rows:
             ensure_space(5.5 * mm)
-            c.setFont(settings.FONT_NAME, 9.5)
+            c.setFont(ctx.font_name, 9.5)
             c.drawString(xl + 5 * mm, y, r.account_name)
             c.drawRightString(xv - 10 * mm, y, f"{r.balance:,}")
             y -= 4.2 * mm
         ensure_space(7 * mm)
-        c.setFont(settings.FONT_NAME, 9.5)
+        c.setFont(ctx.font_name, 9.5)
         c.drawString(
             xl + 5 * mm, y, f"{sec.title.replace('【', '').replace('】', '')} 合計"
         )
@@ -291,7 +336,7 @@ def _draw_profit_and_loss_pages(
     def draw_pl_step(title: str, val: int) -> None:
         nonlocal y
         ensure_space(7.5 * mm)
-        c.setFont(settings.FONT_NAME, 10.5)
+        c.setFont(ctx.font_name, 10.5)
         c.drawString(xl, y, title)
         display_val = (
             f"{abs(val):,}" if val < 0 and title.endswith("損失") else f"{val:,}"
@@ -348,12 +393,12 @@ def _draw_supporting_schedules_page(
 
     for sec in (rpt.sga, rpt.cost_of_sales):
         ensure_space(16 * mm)
-        c.setFont(settings.FONT_NAME, 11)
+        c.setFont(ctx.font_name, 11)
         c.drawString(
             30 * mm, y, f"{sec.title.replace('【', '').replace('】', '')} 明細"
         )
         y -= 6 * mm
-        c.setFont(settings.FONT_NAME, 10)
+        c.setFont(ctx.font_name, 10)
         active_rows = [r for r in sec.rows if r.balance != 0]
         if not active_rows:
             c.drawString(35 * mm, y, "(該当なし)")
@@ -361,7 +406,7 @@ def _draw_supporting_schedules_page(
             continue
         for r in active_rows:
             ensure_space(6 * mm)
-            c.setFont(settings.FONT_NAME, 10)
+            c.setFont(ctx.font_name, 10)
             c.drawString(35 * mm, y, r.account_name)
             c.drawRightString(150 * mm, y, f"{r.balance:,}")
             y -= 5 * mm
@@ -386,10 +431,10 @@ def _draw_signature_page(
     c = ctx.canvas
     y = ctx.height - 40 * mm
     c.line(ctx.margin_x, y, ctx.width - ctx.margin_x, y)
-    c.setFont(settings.FONT_NAME, 11)
+    c.setFont(ctx.font_name, 11)
     c.drawString(30 * mm, y - 10 * mm, "上記の通りご報告申し上げます。")
     c.drawString(30 * mm, y - 20 * mm, f"報告日：{rep_date.strftime('%Y年%m月%d日')}")
-    c.setFont(settings.FONT_NAME, 12)
+    c.setFont(ctx.font_name, 12)
     c.drawString(30 * mm, y - 30 * mm, corp.name)
     if corp.representative_title and corp.representative_name:
         c.drawString(
@@ -398,7 +443,7 @@ def _draw_signature_page(
             f"{corp.representative_title}  {corp.representative_name}",
         )
     if include_audit_section:
-        c.setFont(settings.FONT_NAME, 11)
+        c.setFont(ctx.font_name, 11)
         c.drawString(
             30 * mm, y - 63 * mm, "監査の結果、適法かつ正確なることを認めます。"
         )
@@ -438,7 +483,7 @@ class PDFService:
         period_number = target_fy.period_number or 1
         drange = f"自 {target_fy.start_date.strftime('%Y年%m月%d日')}  至 {target_fy.end_date.strftime('%Y年%m月%d日')}"
 
-        _register_reportlab_fonts()
+        font_name = _register_reportlab_fonts()
         buffer = io.BytesIO()
         c = canvas.Canvas(buffer, pagesize=A4)
         w, h = A4
@@ -451,6 +496,7 @@ class PDFService:
             margin_x=mx,
             period_number=period_number,
             date_range=drange,
+            font_name=font_name,
         )
 
         _draw_cover_page(ctx, corp)

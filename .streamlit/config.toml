@@ -2,9 +2,10 @@
 gatherUsageStats = false
 
 [server]
+address = "127.0.0.1"
 headless = false
-enableCORS = false
-enableXsrfProtection = false
+enableCORS = true
+enableXsrfProtection = true
 maxUploadSize = 200
 maxCacheDataSize = "1024mb"
 

@@ -25,18 +25,29 @@ from app.storage_repository.database import (
 )
 
 
-def _to_domain_transaction(row: TransactionTable) -> Transaction:
+def _to_domain_transaction(
+    row: TransactionTable, *, include_account: bool = False
+) -> Transaction:
     """Transform ORM TransactionTable instance into Pydantic domain model.
 
     Args:
         row: TransactionTable ORM instance with loaded lines.
+        include_account: Whether line.account relationships are eagerly loaded.
 
     Returns:
         Domain Transaction instance.
     """
     lines = [
         TransactionLine(
-            id=line.id, account_id=line.account_id, debit=line.debit, credit=line.credit
+            id=line.id,
+            account_id=line.account_id,
+            debit=line.debit,
+            credit=line.credit,
+            account=(
+                Account.model_validate(line.account)
+                if include_account and line.account is not None
+                else None
+            ),
         )
         for line in row.lines
     ]
@@ -119,7 +130,10 @@ class SQLAlchemyLedgerRepository(ILedgerRepository):
 
         stmt = stmt.order_by(tx_date_col.desc(), TransactionTable.id.desc())
         res = await self.session.execute(stmt)
-        return [_to_domain_transaction(r) for r in res.scalars().all()]
+        return [
+            _to_domain_transaction(r, include_account=include_relationships)
+            for r in res.scalars().all()
+        ]
 
     async def get_transactions_by_account(
         self,
@@ -203,6 +217,7 @@ class SQLAlchemyLedgerRepository(ILedgerRepository):
                     credit=line.credit,
                 )
             )
+        await self.session.flush()
         return db_tx.id
 
     async def reverse_transaction(
@@ -232,6 +247,14 @@ class SQLAlchemyLedgerRepository(ILedgerRepository):
         orig = res.scalar_one_or_none()
         if not orig:
             raise ValueError(f"仕訳ID {original_tx_id} が見つかりません。")
+        if orig.is_deleted:
+            raise ValueError(
+                f"仕訳ID {original_tx_id} は論理削除済みのため、取消（赤伝）処理できません。"
+            )
+        if orig.reversed_transaction_id is not None or (
+            orig.description or ""
+        ).strip().startswith("[取消:"):
+            raise ValueError("取消仕訳（赤伝）自体を再度取り消すことはできません。")
 
         reversing_date = occurred_at or orig.occurred_at or orig.date
         rev_desc = f"[取消: {reason}] {orig.description or ''}".strip()

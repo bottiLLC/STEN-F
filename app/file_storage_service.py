@@ -15,6 +15,10 @@ import aiofiles
 from app.core_foundation import settings
 
 
+_ALLOWED_EXTENSIONS: set[str] = {"pdf", "png", "jpg", "jpeg", "webp"}
+_MAX_CORP_NAME_LEN: int = 50
+
+
 def _sanitize_file_name(text: str) -> str:
     """Sanitize filename to alphanumeric and safe delimiter characters.
 
@@ -52,15 +56,26 @@ class LocalFileService:
             path_str: Stored filesystem path or filename.
 
         Returns:
-            Existing Path object, or None if not found.
+            Existing Path object within storage_dir, or None if not found or outside storage_dir.
         """
+        if not path_str or not path_str.strip():
+            return None
+        storage_root = self.storage_dir.resolve()
         candidate = Path(path_str)
-        if candidate.exists() and candidate.is_file():
-            return candidate
+        try:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(storage_root) and resolved.is_file():
+                return resolved
+        except OSError:
+            pass
 
-        fallback = self.storage_dir / candidate.name
-        if fallback.exists() and fallback.is_file():
-            return fallback
+        if candidate.name not in ("", ".", ".."):
+            try:
+                fallback = (self.storage_dir / candidate.name).resolve()
+                if fallback.is_relative_to(storage_root) and fallback.is_file():
+                    return fallback
+            except OSError:
+                pass
 
         return None
 
@@ -86,20 +101,30 @@ class LocalFileService:
         Returns:
             Saved filesystem path string.
         """
+        raw_ext = (extension or "").strip().lstrip(".").lower()
+        clean_ext = raw_ext or "pdf"
+        if clean_ext not in _ALLOWED_EXTENSIONS:
+            raise ValueError(f"許可されていないファイル拡張子です: {extension}")
+        ext = f".{clean_ext}"
+
         clean_name = corp_name
         for prefix in ("株式会社", "合同会社", "有限会社"):
             clean_name = clean_name.replace(prefix, "")
-        ext = extension if extension.startswith(".") else f".{extension}"
+        safe_corp = (_sanitize_file_name(clean_name) or "Unknown")[:_MAX_CORP_NAME_LEN]
         suffix_id = (
             str(transaction_id)
             if transaction_id is not None
             else f"{hashlib.sha256(file_bytes).hexdigest()[:8]}_{uuid.uuid4().hex[:8]}"
         )
         target_date = date_obj if date_obj is not None else date.today()
+        self.storage_dir.mkdir(parents=True, exist_ok=True)
         save_path = (
             self.storage_dir
-            / f"{target_date.strftime('%Y%m%d')}_{amount}_{_sanitize_file_name(clean_name)}_{suffix_id}{ext}"
+            / f"{target_date.strftime('%Y%m%d')}_{amount}_{safe_corp}_{suffix_id}{ext}"
         )
+        storage_root = self.storage_dir.resolve()
+        if not save_path.resolve().is_relative_to(storage_root):
+            raise ValueError("証憑保存先パスがストレージディレクトリ外です。")
         async with aiofiles.open(save_path, "wb") as f:
             await f.write(file_bytes)
         return str(save_path)

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-import asyncio
 from typing import TYPE_CHECKING, Final
 
 # Prepend script root to sys.path for deterministic module resolution
@@ -54,9 +53,8 @@ async def load_sidebar_metadata(
     Returns:
         Tuple of optional Corporation profile and list of FiscalYears.
     """
-    corp, fys = await asyncio.gather(
-        service.get_corporation(), service.get_fiscal_years()
-    )
+    corp = await service.get_corporation()
+    fys = await service.get_fiscal_years()
     return corp, fys
 
 

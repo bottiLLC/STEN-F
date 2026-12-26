@@ -170,7 +170,7 @@ class FiscalYearService:
             )
             cancelled_ids = identify_cancelled_transaction_ids(existing_next_entries)
             if any(
-                tx.description in ("前期繰越", "期首残高")
+                (tx.description or "").strip() in ("前期繰越", "期首残高")
                 and tx.id not in cancelled_ids
                 and not is_red_slip_transaction(tx)
                 for tx in existing_next_entries
@@ -212,6 +212,21 @@ class FiscalYearService:
         if current_fy.status != "OPEN":
             raise ValueError("Fiscal Year is already closed")
 
+        all_fys = await self.master_service.get_fiscal_years()
+        earlier_open = [
+            f
+            for f in all_fys
+            if f.id != current_fy.id
+            and f.status == "OPEN"
+            and f.start_date < current_fy.start_date
+        ]
+        if earlier_open:
+            earliest = min(earlier_open, key=lambda f: f.start_date)
+            raise ValueError(
+                f"より前の会計年度「{earliest.name}」({earliest.start_date}〜{earliest.end_date}) が未締め（OPEN）のため、"
+                f"「{current_fy.name}」を先にクローズすることはできません。"
+            )
+
         tb_rows = await self.ledger_service.get_trial_balance(fiscal_year_id)
         net_income = _compute_net_income(tb_rows)
         # Validate rollover feasibility before creating or mutating succeeding fiscal year records
@@ -228,6 +243,7 @@ class FiscalYearService:
                     lines=lines,
                 ),
                 auto_commit=False,
+                allow_system_rollover=True,
             )
         current_fy.status = "CLOSED"
         await self.master_service.save_fiscal_year(current_fy, auto_commit=False)

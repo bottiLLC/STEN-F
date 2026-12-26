@@ -10,7 +10,7 @@ import re
 from typing import Final
 import unicodedata
 
-from PIL import Image
+from PIL import Image, ImageOps
 from rapidfuzz import fuzz
 
 from app.domain_contracts import (
@@ -27,7 +27,21 @@ _CORP_STATUS_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"㈱|㈲|㈇|㈆|㈅|㈄|㈃|㈂|㈁"
 )
 _DIGIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\D")
+_INVOICE_STRIP_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\s\-－ー―]")
+_STRICT_INVOICE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Z0-9])(T[0-9]{13})(?![0-9])"
+)
 _TAX_RATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\d)(10|8|0)(?:\.0+)?%?")
+
+
+def _extract_strict_invoice_number(raw_value: str) -> str | None:
+    """Normalize NFKC/hyphens and match an exact boundary-delimited T+13-digit invoice number."""
+    normalized = _INVOICE_STRIP_PATTERN.sub(
+        "", unicodedata.normalize("NFKC", raw_value).upper()
+    )
+    match = _STRICT_INVOICE_PATTERN.search(normalized)
+    return match.group(1) if match else None
+
 
 _MIME_FORMAT_MAP: Final[dict[str, str]] = {
     "application/pdf": "pdf",
@@ -94,8 +108,12 @@ def calculate_match_score(
     }
 
     if extracted.invoice_number and vendor.invoice_number:
-        ext_digits = _DIGIT_PATTERN.sub("", extracted.invoice_number)
-        mst_digits = _DIGIT_PATTERN.sub("", vendor.invoice_number)
+        ext_digits = _DIGIT_PATTERN.sub(
+            "", unicodedata.normalize("NFKC", extracted.invoice_number)
+        )
+        mst_digits = _DIGIT_PATTERN.sub(
+            "", unicodedata.normalize("NFKC", vendor.invoice_number)
+        )
         if len(ext_digits) == 13 and ext_digits == mst_digits:
             breakdown["invoice"] = 100.0
             return 100.0, breakdown
@@ -105,8 +123,8 @@ def calculate_match_score(
             breakdown["invoice"] = 70.0
 
     if extracted.tel and vendor.tel:
-        ext_tel = _DIGIT_PATTERN.sub("", extracted.tel)
-        mst_tel = _DIGIT_PATTERN.sub("", vendor.tel)
+        ext_tel = _DIGIT_PATTERN.sub("", unicodedata.normalize("NFKC", extracted.tel))
+        mst_tel = _DIGIT_PATTERN.sub("", unicodedata.normalize("NFKC", vendor.tel))
         if ext_tel and mst_tel and ext_tel == mst_tel:
             breakdown["tel"] = 80.0
 
@@ -207,9 +225,9 @@ def map_extraction_to_receipt_data(
     )
 
     if inv_number:
-        m = re.search(r"(T\d{13})", inv_number)
-        if m:
-            inv_number = m.group(1)
+        strict_inv = _extract_strict_invoice_number(inv_number)
+        if strict_inv:
+            inv_number = strict_inv
 
     return ReceiptData(
         merchant_name=merchant_name,
@@ -292,9 +310,9 @@ def validate_receipt_structure(data: ReceiptData) -> ReceiptData:
             data.transaction_date = None
 
     if data.invoice_registration_number:
-        match = re.search(r"(T\d{13})", data.invoice_registration_number)
-        if match:
-            data.invoice_registration_number = match.group(1)
+        strict_inv = _extract_strict_invoice_number(data.invoice_registration_number)
+        if strict_inv:
+            data.invoice_registration_number = strict_inv
         else:
             msgs.append(
                 f"インボイス番号の形式が不正です: {data.invoice_registration_number}"
@@ -318,7 +336,8 @@ def optimize_receipt_image(file_bytes: bytes, mime_type: str) -> tuple[bytes, st
         Tuple of optimized bytes and effective MIME type string.
     """
     try:
-        with Image.open(io.BytesIO(file_bytes)) as img:
+        with Image.open(io.BytesIO(file_bytes)) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
             dpi = img.info.get("dpi")
             max_px = 2000
             if (
@@ -327,7 +346,17 @@ def optimize_receipt_image(file_bytes: bytes, mime_type: str) -> tuple[bytes, st
                 or mime_type == "image/png"
             ):
                 img.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
-                proc: Image.Image = img.convert("RGB") if img.mode != "RGB" else img
+                if img.mode in ("RGBA", "LA") or (
+                    img.mode == "P" and "transparency" in img.info
+                ):
+                    rgba = img.convert("RGBA")
+                    background = Image.new("RGB", rgba.size, (255, 255, 255))
+                    background.paste(rgba, mask=rgba.getchannel("A"))
+                    proc: Image.Image = background
+                elif img.mode != "RGB":
+                    proc = img.convert("RGB")
+                else:
+                    proc = img
                 out = io.BytesIO()
                 proc.save(out, format="JPEG", dpi=(200, 200), quality=85)
                 return out.getvalue(), "image/jpeg"

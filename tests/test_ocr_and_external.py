@@ -1131,3 +1131,132 @@ def test_audit_pdf_multipage_bs_and_pl_pagination() -> None:
     assert "販管費科目_59" in full_text
     assert "資産合計" in full_text
     assert "負債・純資産合計" in full_text
+
+
+def test_ocr_retry_filter_invoice_normalization_and_rgba_png() -> None:
+    """Verify retry filtering, strict NFKC/hyphen invoice handling, and RGBA PNG white compositing."""
+    import io
+
+    from google.genai.errors import APIError
+    from PIL import Image
+
+    from app.ai_ocr_service.client import _is_retryable_ocr_error
+    from app.ai_ocr_service.matching import (
+        calculate_match_score,
+        optimize_receipt_image,
+        validate_receipt_structure,
+    )
+    from app.domain_contracts import (
+        ReceiptData,
+        ReceiptRawExtractionSchema,
+        VendorMasterRecord,
+    )
+
+    assert _is_retryable_ocr_error(ValueError("SAFETY")) is False
+    assert _is_retryable_ocr_error(APIError(404, {"message": "NOT_FOUND"})) is False
+    assert _is_retryable_ocr_error(APIError(429, {"message": "RATE_LIMIT"})) is True
+    assert _is_retryable_ocr_error(TimeoutError("timed out")) is True
+
+    # 14-digit invoice must fail validation instead of silently truncating to 13 digits
+    bad_inv = validate_receipt_structure(
+        ReceiptData(invoice_registration_number="T12345678901234")
+    )
+    assert bad_inv.needs_manual_review is True
+    assert "インボイス番号の形式が不正" in (bad_inv.error_message or "")
+
+    # Full-width hyphenated invoice & tel match ASCII master record
+    vendor = VendorMasterRecord(
+        vendor_id=1,
+        name="テスト商店",
+        invoice_number="T1234567890123",
+        tel="0312345678",
+    )
+    score, breakdown = calculate_match_score(
+        ReceiptRawExtractionSchema(
+            invoice_number="Ｔ１－２３４５－６７８９－０１２３",
+            tel="０３－１２３４－５６７８",
+        ),
+        vendor,
+    )
+    assert score == 100.0
+    assert breakdown["invoice"] == 100.0
+
+    # Transparent PNG composites onto white (not black)
+    rgba = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+    buf = io.BytesIO()
+    rgba.save(buf, format="PNG")
+    out_bytes, out_mime = optimize_receipt_image(buf.getvalue(), "image/png")
+    assert out_mime == "image/jpeg"
+    with Image.open(io.BytesIO(out_bytes)) as result_img:
+        r, g, b = result_img.getpixel((5, 5))  # type: ignore[misc]
+        assert r > 240 and g > 240 and b > 240
+
+
+def test_pdf_font_fallback_and_long_bs_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify PDF generation falls back cleanly when TTFont registration fails and handles long B/S labels."""
+    from app.core_foundation import settings
+    from app.domain_contracts import (
+        AccountType,
+        Corporation,
+        FinancialReport,
+        FinancialSection,
+        FiscalYear,
+        TrialBalanceRow,
+    )
+    from app.pdf_report_service import PDFService
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("font broken")
+
+    monkeypatch.setattr("app.pdf_report_service.TTFont", _boom)
+    monkeypatch.setattr(settings, "FONT_NAME", "BrokenMissingFont")
+    fy = FiscalYear(
+        id=1,
+        name="FY2026",
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 12, 31),
+        status="OPEN",
+        period_number=1,
+    )
+    long_asset = TrialBalanceRow(
+        account_id=1,
+        account_code="1130",
+        account_name="普通預金（みずほ銀行本店営業部法人第一支店）",
+        account_type=AccountType.CURRENT_ASSET,
+        debit_total=12345678,
+        credit_total=0,
+        balance=12345678,
+        debit_balance=12345678,
+    )
+    empty = FinancialSection(title="【空】", rows=[], total=0)
+    rpt = FinancialReport(
+        fiscal_year=fy,
+        current_assets=FinancialSection(
+            title="【流動資産】", rows=[long_asset], total=12345678
+        ),
+        fixed_assets=empty,
+        deferred_assets=empty,
+        current_liabilities=empty,
+        fixed_liabilities=empty,
+        equity=FinancialSection(title="【純資産】", rows=[], total=0),
+        revenue=empty,
+        cost_of_sales=empty,
+        sga=empty,
+        non_op_income=empty,
+        non_op_expense=empty,
+        extra_income=empty,
+        extra_loss=empty,
+        taxes=empty,
+        total_assets=12345678,
+        total_liabilities=0,
+        total_equity=12345678,
+        gross_profit=0,
+        operating_income=0,
+        ordinary_income=0,
+        income_before_tax=0,
+        net_income=12345678,
+    )
+    pdf_bytes = PDFService.generate_annual_report(
+        Corporation(name="テスト株式会社"), rpt, fy
+    )
+    assert pdf_bytes.startswith(b"%PDF-")

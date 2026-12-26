@@ -238,7 +238,7 @@ _COLUMN_MIGRATIONS: Final[tuple[_ColumnMigration, ...]] = (
     _ColumnMigration(
         table="transactions",
         column="reversed_transaction_id",
-        ddl="ALTER TABLE transactions ADD COLUMN reversed_transaction_id INTEGER",
+        ddl="ALTER TABLE transactions ADD COLUMN reversed_transaction_id INTEGER REFERENCES transactions(id)",
     ),
 )
 
