@@ -1,6 +1,6 @@
 # STEN-F
 
-![Version](https://img.shields.io/badge/version-v1.2.2-1E3A8A.svg)
+![Version](https://img.shields.io/badge/version-v1.2.3-1E3A8A.svg)
 [![CI](https://github.com/bottiLLC/STEN-F/actions/workflows/ci.yml/badge.svg)](https://github.com/bottiLLC/STEN-F/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.14-blue.svg)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -32,6 +32,7 @@ cp .env.sample .env
 | `GEMINI_DEFAULT_MODEL` | `gemini-3.5-flash-lite` | 証憑 AI OCR に使用する Gemini モデル識別子 |
 | `DATABASE_URL` | `sqlite+aiosqlite:///data/sten_f.db` | 非同期 SQLAlchemy SQLite 接続文字列 |
 | `BACKUP_DIR` | `data/backups` | 自動バックアップ ZIP の保存先ディレクトリ（`data/backup_config.json` 未設定時の既定） |
+| `STEN_F_DEBUG` | *(未設定 / `false`)* | `1` / `true` / `yes` / `on` のときのみサイドバーに診断パネル（`System Diagnostic`）を表示 |
 
 ## 起動・テスト・CI コマンド
 
@@ -73,6 +74,7 @@ STEN-F/
 ## 制約事項
 
 - SQLite ベースのシングルテナント・ローカル運用を前提としています。
+- ルート `.env` が `data/.env` より優先されます。バックアップ ZIP からは `.env` を除外しますが、DB 内の設定情報（`system_config.ai_api_key` 等）は SQLite スナップショットに含まれるため保管に注意してください。
 - 帳簿の適法性および最終的な税務申告内容の確認は利用者の責任となります。
 - AI OCR は Google Gemini API への接続と API クオータを必要とします（未設定・オフライン時は手動起票が可能）。
 

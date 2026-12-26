@@ -47,6 +47,9 @@ class _MasterEditorSpec[T]:
     delete_fn: Callable[[MasterService, int], Awaitable[Any]]
     batch_delete_button_key: str
     batch_delete_handler: Callable[[MasterService, list[int]], Awaitable[str | None]]
+    batch_commit_fn: (
+        Callable[[MasterService, list[T], list[int]], Awaitable[Any]] | None
+    ) = None
 
 
 def _execute_commit_plan[T](
@@ -54,36 +57,34 @@ def _execute_commit_plan[T](
     save_fn: Callable[[MasterService, T], Awaitable[Any]],
     delete_fn: Callable[[MasterService, int], Awaitable[Any]],
     entity_label: str,
+    batch_commit_fn: (
+        Callable[[MasterService, list[T], list[int]], Awaitable[Any]] | None
+    ) = None,
 ) -> bool:
     """Persist validated CommitPlan items atomically inside a scoped MasterService session."""
     if plan.errors:
-        for err_msg in plan.errors:
-            st.error(err_msg)
+        for plan_err in plan.errors:
+            st.error(plan_err)
         return False
 
-    async def do_commit() -> list[str]:
-        runtime_errors: list[str] = []
-        async with DI.get_master_service() as s:
-            for item in plan.to_save:
-                try:
-                    await save_fn(s, item)
-                except Exception as err:
-                    runtime_errors.append(f"{entity_label}の保存に失敗しました: {err}")
-            for pk in plan.to_delete:
-                try:
-                    await delete_fn(s, pk)
-                except Exception as err:
-                    runtime_errors.append(
-                        f"{entity_label} (ID: {pk}) の削除に失敗しました: {err}"
-                    )
-            if not runtime_errors:
+    async def do_commit() -> str | None:
+        try:
+            async with DI.get_master_service() as s:
+                if batch_commit_fn is not None:
+                    await batch_commit_fn(s, plan.to_save, plan.to_delete)
+                else:
+                    for pk in plan.to_delete:
+                        await delete_fn(s, pk)
+                    for item in plan.to_save:
+                        await save_fn(s, item)
                 await s.commit()
-        return runtime_errors
+        except Exception as err:
+            return f"{entity_label}の保存に失敗しました: {err}"
+        return None
 
-    runtime_errors = run_async(do_commit())
-    if runtime_errors:
-        for err_msg in runtime_errors:
-            st.error(err_msg)
+    err_msg = run_async(do_commit())
+    if err_msg:
+        st.error(err_msg)
         return False
     return True
 
@@ -133,9 +134,11 @@ def _open_batch_delete_dialog(
         try:
             err_msg = run_async(execute_delete())
         except Exception as err:
+            _clear_pending()
             st.error(f"削除処理に失敗しました: {err}")
             return
         if err_msg:
+            _clear_pending()
             st.error(err_msg)
             return
 
@@ -182,9 +185,12 @@ def _render_batch_delete_bar(
 
     pending_ids = st.session_state.get(pending_key)
     if pending_ids:
-        _open_batch_delete_dialog(
-            pending_ids, entity_label, version_key, button_key, delete_handler
-        )
+        if not do_delete and set(pending_ids) != set(selected_ids):
+            st.session_state.pop(pending_key, None)
+        else:
+            _open_batch_delete_dialog(
+                pending_ids, entity_label, version_key, button_key, delete_handler
+            )
 
 
 def _render_master_editor_section[T](
@@ -200,7 +206,11 @@ def _render_master_editor_section[T](
     ) -> bool:
         plan = spec.plan_builder(added, edited, deleted)
         return _execute_commit_plan(
-            plan, spec.save_fn, spec.delete_fn, spec.entity_label
+            plan,
+            spec.save_fn,
+            spec.delete_fn,
+            spec.entity_label,
+            batch_commit_fn=spec.batch_commit_fn,
         )
 
     edited_df = render_accounting_editor(
@@ -295,7 +305,7 @@ def render_accounts_section(accounts: list[Account]) -> None:
             default=False,
         ),
         "id": st.column_config.NumberColumn("ID", disabled=True),
-        "code": st.column_config.TextColumn("科目コード", required=True),
+        "code": st.column_config.TextColumn("科目コード", required=True, max_chars=10),
         "name": st.column_config.TextColumn("科目名", required=True),
         "type": st.column_config.SelectboxColumn(
             "勘定区分", options=[t.label for t in AccountType], required=True
@@ -361,6 +371,9 @@ def render_accounts_section(accounts: list[Account]) -> None:
             delete_fn=lambda s, pk: s.delete_account(pk, auto_commit=False),
             batch_delete_button_key="btn_delete_selected_accounts",
             batch_delete_handler=delete_accounts_if_unused,
+            batch_commit_fn=lambda s, to_save, to_del: s.save_accounts_batch(
+                to_save, delete_ids=to_del, auto_commit=False
+            ),
         ),
     )
 
@@ -442,6 +455,9 @@ def render_counterparties_section(
             delete_fn=lambda s, pk: s.delete_counterparty(pk, auto_commit=False),
             batch_delete_button_key="btn_delete_selected_counterparties",
             batch_delete_handler=delete_cps,
+            batch_commit_fn=lambda s, to_save, to_del: s.save_counterparties_batch(
+                to_save, delete_ids=to_del, auto_commit=False
+            ),
         ),
     )
 

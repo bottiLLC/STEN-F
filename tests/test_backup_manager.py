@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import importlib.util
 import json
 from pathlib import Path
@@ -233,8 +234,9 @@ def test_run_backup_interlock_destination_creation_failure(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(source_dir / "sample.db") as conn:
+    with closing(sqlite3.connect(source_dir / "sample.db")) as conn:
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
 
     dest_dir = tmp_path / "protected_backups"
     monkeypatch.setattr(backup_manager, "get_backup_dir", lambda: dest_dir)
@@ -256,8 +258,9 @@ def test_run_backup_integrity_check_detects_corruption(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(source_dir / "sample.db") as conn:
+    with closing(sqlite3.connect(source_dir / "sample.db")) as conn:
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
 
     dest_dir = tmp_path / "backups"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -281,8 +284,9 @@ def test_run_backup_atomic_move_failure(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(source_dir / "sample.db") as conn:
+    with closing(sqlite3.connect(source_dir / "sample.db")) as conn:
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
 
     dest_dir = tmp_path / "backups"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -305,8 +309,9 @@ def test_run_backup_success_small_file_kb(
     # Arrange
     source_dir = tmp_path / "data"
     source_dir.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(source_dir / "sten_f.db") as conn:
+    with closing(sqlite3.connect(source_dir / "sten_f.db")) as conn:
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
     (source_dir / ".env").write_text("GEMINI_API_KEY=test", encoding="utf-8")
 
     # Exclude target: config file itself
@@ -337,7 +342,7 @@ def test_run_backup_success_small_file_kb(
     with zipfile.ZipFile(destination, "r") as zf:
         namelist = zf.namelist()
         assert "sten_f.db" in namelist
-        assert ".env" in namelist
+        assert ".env" not in namelist
         assert "storage/receipt_001.pdf" in namelist
         # Configuration file must be strictly excluded
         assert "backup_config.json" not in namelist
@@ -514,8 +519,9 @@ def test_run_backup_excludes_nested_backup_dir_and_prevents_recursive_bloat(
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     db_file = data_dir / "sten_f.db"
-    with sqlite3.connect(db_file) as conn:
+    with closing(sqlite3.connect(db_file)) as conn:
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
 
     # Create nested backup directory inside data_dir
     nested_backups = data_dir / "backups"

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 import streamlit as st
 
-from app.core_foundation import DI, call_journal, run_async
+from app.core_foundation import DI, MAX_AMOUNT, call_journal, run_async
 from app.domain_contracts import TransactionLine
 from app.ui.design_system import render_balance_metrics
 from app.ui.journal_helpers import (
@@ -112,6 +112,10 @@ def _render_ocr_upload_step(form_ver: int) -> Any:
                 st.session_state["voucher_prefill_version"] = (
                     int(st.session_state.get("voucher_prefill_version", 0)) + 1
                 )
+                if ocr_res.pdf_page_count > 1:
+                    st.warning(
+                        f"複数ページ PDF（全{ocr_res.pdf_page_count}ページ）のため、1ページ目のみ読み取りました。"
+                    )
                 if ocr_res.needs_manual_review:
                     st.warning(
                         f"AI解析完了（照合スコア: {ocr_res.match_score:.1f}点 / 75点未満）: "
@@ -227,6 +231,7 @@ def _render_voucher_lines_editor(
         "debit_amount": st.column_config.NumberColumn(
             "借方金額 (¥)",
             min_value=0,
+            max_value=MAX_AMOUNT,
             step=1000,
             format="%d",
             default=0,
@@ -238,6 +243,7 @@ def _render_voucher_lines_editor(
         "credit_amount": st.column_config.NumberColumn(
             "貸方金額 (¥)",
             min_value=0,
+            max_value=MAX_AMOUNT,
             step=1000,
             format="%d",
             default=0,
@@ -280,6 +286,7 @@ def _submit_voucher_transaction(
     active_evidence_name: str | None,
 ) -> None:
     """Validate, build, and persist balanced journal transaction with optional electronic evidence."""
+    committed = False
     try:
         new_tx = build_voucher_transaction(tx_date, tx_desc, tx_cp, tx_inv, tx_lines)
         ext = Path(active_evidence_name).suffix if active_evidence_name else ".pdf"
@@ -296,12 +303,16 @@ def _submit_voucher_transaction(
             ),
         )
         _clear_voucher_form_state(form_ver, prefill_ver)
+        committed = True
+    except Exception as e:
+        st.error(f"仕訳登録エラー: {e}")
+    finally:
+        st.session_state["journal_tx_submitting"] = False
+
+    if committed:
         st.toast("仕訳が正常に登録されました", icon=":material/check_circle:")
         # Full-app rerun ensures the General Journal history fragment reflects the newly committed entry.
         st.rerun()
-    except Exception as e:
-        st.session_state["journal_tx_submitting"] = False
-        st.error(f"仕訳登録エラー: {e}")
 
 
 def _render_voucher_entry_step(
@@ -319,6 +330,10 @@ def _render_voucher_entry_step(
 
     st.divider()
     st.subheader("Step 2: 振替伝票入力")
+    if ocr and getattr(ocr, "pdf_page_count", 1) > 1:
+        st.warning(
+            f"複数ページ PDF（全{ocr.pdf_page_count}ページ）のため、1ページ目のみ読み取りました。"
+        )
     if ocr and ocr.needs_manual_review:
         _render_manual_review_notice()
 

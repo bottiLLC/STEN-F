@@ -313,6 +313,26 @@ def migrate_legacy_data_to_data_dir() -> None:
         log.info("env_config_mirrored_to_data", destination=str(data_env))
 
 
+_TX_NO_UPDATE_TRIGGER_DDL: Final[str] = (
+    "CREATE TRIGGER IF NOT EXISTS trg_transactions_no_update "
+    "BEFORE UPDATE ON transactions "
+    "BEGIN SELECT RAISE(ABORT, 'UPDATE on transactions is prohibited by Rule 1'); END;"
+)
+
+_IMMUTABILITY_TRIGGER_DDLS: Final[tuple[str, ...]] = (
+    _TX_NO_UPDATE_TRIGGER_DDL,
+    "CREATE TRIGGER IF NOT EXISTS trg_transactions_no_delete "
+    "BEFORE DELETE ON transactions "
+    "BEGIN SELECT RAISE(ABORT, 'DELETE on transactions is prohibited by Rule 1'); END;",
+    "CREATE TRIGGER IF NOT EXISTS trg_transaction_lines_no_update "
+    "BEFORE UPDATE ON transaction_lines "
+    "BEGIN SELECT RAISE(ABORT, 'UPDATE on transaction_lines is prohibited by Rule 1'); END;",
+    "CREATE TRIGGER IF NOT EXISTS trg_transaction_lines_no_delete "
+    "BEFORE DELETE ON transaction_lines "
+    "BEGIN SELECT RAISE(ABORT, 'DELETE on transaction_lines is prohibited by Rule 1'); END;",
+)
+
+
 async def init_db(target_engine: AsyncEngine | None = None) -> None:
     """Initialize SQLite schema and execute auto-migration for missing columns.
 
@@ -333,50 +353,69 @@ async def init_db(target_engine: AsyncEngine | None = None) -> None:
 
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        for mig in _COLUMN_MIGRATIONS:
-            try:
-                await conn.execute(
-                    text(f"SELECT {mig.column} FROM {mig.table} LIMIT 1")
-                )
-            except Exception:
+        dropped_tx_update_trigger = False
+        try:
+            for mig in _COLUMN_MIGRATIONS:
                 try:
+                    await conn.execute(
+                        text(f"SELECT {mig.column} FROM {mig.table} LIMIT 1")
+                    )
+                except Exception:
                     await conn.execute(text(mig.ddl))
                     if mig.backfill_sql:
+                        if (
+                            mig.table == "transactions"
+                            and not dropped_tx_update_trigger
+                        ):
+                            await conn.execute(
+                                text(
+                                    "DROP TRIGGER IF EXISTS trg_transactions_no_update"
+                                )
+                            )
+                            dropped_tx_update_trigger = True
                         await conn.execute(text(mig.backfill_sql))
-                except Exception as e:
-                    log.warning("db_migration_skip", column=mig.column, error=str(e))
-        await conn.execute(
-            text("UPDATE transactions SET occurred_at = date WHERE occurred_at IS NULL")
-        )
-        await conn.execute(
-            text(
-                "UPDATE transactions SET recorded_at = CURRENT_TIMESTAMP WHERE recorded_at IS NULL"
+
+            needs_tx_backfill = (
+                await conn.execute(
+                    text(
+                        "SELECT 1 FROM transactions "
+                        "WHERE occurred_at IS NULL OR recorded_at IS NULL LIMIT 1"
+                    )
+                )
+            ).scalar_one_or_none()
+            if needs_tx_backfill is not None:
+                if not dropped_tx_update_trigger:
+                    await conn.execute(
+                        text("DROP TRIGGER IF EXISTS trg_transactions_no_update")
+                    )
+                    dropped_tx_update_trigger = True
+                await conn.execute(
+                    text(
+                        "UPDATE transactions SET occurred_at = date "
+                        "WHERE occurred_at IS NULL"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "UPDATE transactions SET recorded_at = CURRENT_TIMESTAMP "
+                        "WHERE recorded_at IS NULL"
+                    )
+                )
+
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_transactions_reversed_tx_id "
+                    "ON transactions (reversed_transaction_id) "
+                    "WHERE reversed_transaction_id IS NOT NULL AND is_deleted = 0"
+                )
             )
-        )
-        await conn.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_transactions_reversed_tx_id "
-                "ON transactions (reversed_transaction_id) "
-                "WHERE reversed_transaction_id IS NOT NULL AND is_deleted = 0"
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_accounts_code ON accounts (code)"
+                )
             )
-        )
-        await conn.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_accounts_code ON accounts (code)"
-            )
-        )
-        for trigger_ddl in (
-            "CREATE TRIGGER IF NOT EXISTS trg_transactions_no_update "
-            "BEFORE UPDATE ON transactions "
-            "BEGIN SELECT RAISE(ABORT, 'UPDATE on transactions is prohibited by Rule 1'); END;",
-            "CREATE TRIGGER IF NOT EXISTS trg_transactions_no_delete "
-            "BEFORE DELETE ON transactions "
-            "BEGIN SELECT RAISE(ABORT, 'DELETE on transactions is prohibited by Rule 1'); END;",
-            "CREATE TRIGGER IF NOT EXISTS trg_transaction_lines_no_update "
-            "BEFORE UPDATE ON transaction_lines "
-            "BEGIN SELECT RAISE(ABORT, 'UPDATE on transaction_lines is prohibited by Rule 1'); END;",
-            "CREATE TRIGGER IF NOT EXISTS trg_transaction_lines_no_delete "
-            "BEFORE DELETE ON transaction_lines "
-            "BEGIN SELECT RAISE(ABORT, 'DELETE on transaction_lines is prohibited by Rule 1'); END;",
-        ):
-            await conn.execute(text(trigger_ddl))
+        finally:
+            # SQLite Python driver implicitly commits DDL, so explicitly recreate
+            # triggers in finally to guarantee immutability even when backfill fails.
+            for trigger_ddl in _IMMUTABILITY_TRIGGER_DDLS:
+                await conn.execute(text(trigger_ddl))

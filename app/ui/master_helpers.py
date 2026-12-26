@@ -131,14 +131,19 @@ def build_account_commit_plan(
         except ValueError as err:
             errors.append(f"勘定科目「{clean_name}」の勘定区分が不正です: {err}")
             continue
-        to_save.append(
-            Account(
-                code=clean_code,
-                name=clean_name,
-                type=acc_type,
-                description=clean_editor_text(row.get("description")),
+        try:
+            to_save.append(
+                Account(
+                    code=clean_code,
+                    name=clean_name,
+                    type=acc_type,
+                    description=clean_editor_text(row.get("description")),
+                )
             )
-        )
+        except (ValidationError, ValueError) as err:
+            errors.append(
+                f"追加行 {idx + 1}: 勘定科目「{clean_name}」の入力内容が不正です: {err}"
+            )
 
     account_by_id = {a.id: a for a in existing_accounts if a.id is not None}
     for pk, chg in edited.items():

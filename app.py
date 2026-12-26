@@ -15,7 +15,15 @@ if str(_ROOT) not in sys.path:
 import streamlit as st
 
 from backup_manager import get_backup_dir, run_backup, set_backup_dir
-from app.core_foundation import APP_VERSION, DI, log, run_async, run_scoped, settings
+from app.core_foundation import (
+    APP_VERSION,
+    DI,
+    is_debug_mode_enabled,
+    log,
+    run_async,
+    run_scoped,
+    settings,
+)
 from app.domain_contracts import (
     Corporation,
     FiscalYear,
@@ -80,6 +88,9 @@ def _render_sidebar_backup() -> None:
             else:
                 st.error(save_res["message"])
 
+    st.caption(
+        "※ バックアップにはDB内の設定情報（APIキー等）が含まれるため保管に注意してください。"
+    )
     if st.button(
         "バックアップ",
         type="primary",
@@ -127,7 +138,8 @@ def render_sidebar(corp_info: Corporation | None, open_fy: FiscalYear | None) ->
         _render_sidebar_backup()
         st.divider()
         st.caption("© 2026 合同会社ぼっち (GPL-3.0)")
-        render_system_diagnostic(settings.LOGS_DIR / "app.log")
+        if is_debug_mode_enabled():
+            render_system_diagnostic(settings.LOGS_DIR / "app.log")
 
 
 def main() -> None:

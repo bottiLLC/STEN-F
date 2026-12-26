@@ -199,19 +199,26 @@ class JournalService:
                         c_line = max(
                             transaction.lines, key=lambda ln: ln.credit, default=None
                         )
-                        await m.save_counterparty(
-                            Counterparty(
-                                name=transaction.counterparty,
-                                invoice_number=transaction.invoice_number,
-                                debit_account_id=d_line.account_id
-                                if d_line and d_line.debit > 0
-                                else None,
-                                credit_account_id=c_line.account_id
-                                if c_line and c_line.credit > 0
-                                else None,
-                                description_template=transaction.description,
-                            )
+                        cp_payload = Counterparty(
+                            name=transaction.counterparty,
+                            invoice_number=transaction.invoice_number,
+                            debit_account_id=d_line.account_id
+                            if d_line and d_line.debit > 0
+                            else None,
+                            credit_account_id=c_line.account_id
+                            if c_line and c_line.credit > 0
+                            else None,
+                            description_template=transaction.description,
                         )
+                        session = getattr(m, "session", None) or getattr(
+                            getattr(m, "repository", None), "session", None
+                        )
+                        if session is not None and hasattr(session, "begin_nested"):
+                            async with session.begin_nested():
+                                await m.save_counterparty(cp_payload, auto_commit=False)
+                            await m.commit()
+                        else:
+                            await m.save_counterparty(cp_payload)
             except Exception as e:
                 log.warning("counterparty_autolearn_fail", error=str(e))
         return tx_id
@@ -416,10 +423,12 @@ class JournalService:
             corp_name=corp,
             extension=extension,
         )
+        orig_evidence_path = transaction.evidence_path
         transaction.evidence_path = path
         try:
             return await self.add_journal_entry(transaction)
         except Exception:
+            transaction.evidence_path = orig_evidence_path
             Path(path).unlink(missing_ok=True)
             raise
 

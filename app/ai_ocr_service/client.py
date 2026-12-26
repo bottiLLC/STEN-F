@@ -12,6 +12,7 @@ import fitz
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+import httpx
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.ai_ocr_service.matching import (
@@ -22,7 +23,7 @@ from app.ai_ocr_service.matching import (
     optimize_receipt_image,
     validate_receipt_structure,
 )
-from app.core_foundation import log, settings
+from app.core_foundation import log, redact_secrets, settings
 from app.domain_contracts import (
     ReceiptData,
     ReceiptRawExtractionSchema,
@@ -47,7 +48,17 @@ _RETRYABLE_ERROR_KEYWORDS: Final[tuple[str, ...]] = (
 
 def _is_retryable_ocr_error(exc: BaseException) -> bool:
     """Return True only for transient network, timeout, rate-limit, or 5xx Gemini errors."""
-    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+    if isinstance(
+        exc,
+        (
+            TimeoutError,
+            ConnectionError,
+            OSError,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        ),
+    ):
         return True
     if isinstance(exc, APIError):
         code = getattr(exc, "code", None)
@@ -184,13 +195,17 @@ _OCR_SYSTEM_INSTRUCTION: Final[str] = (
 )
 
 
-def _prepare_ocr_payload(file_bytes: bytes, file_type: str) -> tuple[bytes, str]:
-    """Rasterize PDF first page if needed and optimize image payload for OCR."""
+def _prepare_ocr_payload_with_pages(
+    file_bytes: bytes, file_type: str
+) -> tuple[bytes, str, int]:
+    """Rasterize PDF first page if needed and return optimized payload plus PDF page count."""
     fmt = normalize_receipt_file_format(file_type)
+    page_count = 1
     if fmt == "pdf":
         try:
             with fitz.open(stream=file_bytes, filetype="pdf") as doc:
-                if len(doc) == 0:
+                page_count = len(doc)
+                if page_count == 0:
                     raise ValueError("PDFファイルが空（0ページ）です。")
                 pix = doc.load_page(0).get_pixmap(dpi=200, alpha=False)
                 raw_bytes, mime_type = pix.tobytes("png"), "image/png"
@@ -201,7 +216,16 @@ def _prepare_ocr_payload(file_bytes: bytes, file_type: str) -> tuple[bytes, str]
     else:
         raw_bytes = file_bytes
         mime_type = "image/jpeg" if fmt in ("jpg", "jpeg") else f"image/{fmt}"
-    return optimize_receipt_image(raw_bytes, mime_type)
+    opt_bytes, opt_mime = optimize_receipt_image(raw_bytes, mime_type)
+    return opt_bytes, opt_mime, page_count
+
+
+def _prepare_ocr_payload(file_bytes: bytes, file_type: str) -> tuple[bytes, str]:
+    """Rasterize PDF first page if needed and optimize image payload for OCR."""
+    opt_bytes, opt_mime, _page_count = _prepare_ocr_payload_with_pages(
+        file_bytes, file_type
+    )
+    return opt_bytes, opt_mime
 
 
 async def _load_vendor_master_records() -> list[VendorMasterRecord]:
@@ -264,7 +288,9 @@ class GeminiOCRService:
 
         async with container.master_service_scope() as ms:
             settings_obj = await ms.get_system_settings()
-            api_key = settings_obj.ai_api_key or settings.GEMINI_API_KEY
+            api_key = (settings_obj.ai_api_key or "").strip() or (
+                settings.GEMINI_API_KEY or ""
+            ).strip()
 
         if not api_key:
             raise ValueError(
@@ -274,7 +300,9 @@ class GeminiOCRService:
         if not file_bytes:
             raise ValueError("アップロードされたファイルが空です。")
 
-        opt_bytes, opt_mime = _prepare_ocr_payload(file_bytes, file_type)
+        opt_bytes, opt_mime, page_count = _prepare_ocr_payload_with_pages(
+            file_bytes, file_type
+        )
         try:
             with genai.Client(
                 api_key=api_key,
@@ -298,21 +326,26 @@ class GeminiOCRService:
             master_records = await _load_vendor_master_records()
             match_result = match_counterparty_master(raw_extracted, master_records)
             receipt = map_extraction_to_receipt_data(raw_extracted, match_result)
+            receipt.pdf_page_count = page_count
             return validate_receipt_structure(receipt)
 
         except APIError as e:
+            safe_err = redact_secrets(str(e), extra_secrets=(api_key,))
             self.log.error(
-                "gemini_api_error", error=str(e), code=getattr(e, "code", None)
+                "gemini_api_error", error=safe_err, code=getattr(e, "code", None)
             )
             raise ValueError(
-                self._format_api_error_message(e, model_id=model_id)
+                self._format_api_error_message(
+                    e, model_id=model_id, extra_secrets=(api_key,)
+                )
             ) from e
         except ValueError:
             raise
         except Exception as e:
-            self.log.exception("ocr_unexpected_failure", error=str(e))
+            safe_err = redact_secrets(str(e), extra_secrets=(api_key,))
+            self.log.exception("ocr_unexpected_failure", error=safe_err)
             raise ValueError(
-                f"AI証憑解析処理中に予期せぬエラーが発生しました: {e!s}"
+                f"AI証憑解析処理中に予期せぬエラーが発生しました: {safe_err}"
             ) from e
 
     @retry(
@@ -365,11 +398,18 @@ class GeminiOCRService:
         return result
 
     def _format_api_error_message(
-        self, e: APIError, model_id: str | None = None
+        self,
+        e: APIError,
+        model_id: str | None = None,
+        *,
+        extra_secrets: tuple[str, ...] = (),
     ) -> str:
         """Transform low-level Gemini API exception into user-friendly error string."""
         code = getattr(e, "code", None)
-        raw_msg = getattr(e, "message", None) or str(e)
+        raw_msg = redact_secrets(
+            getattr(e, "message", None) or str(e),
+            extra_secrets=extra_secrets,
+        )
         msg_u = raw_msg.upper()
         resolved_model = model_id or settings.GEMINI_DEFAULT_MODEL
         for matcher, formatter in _API_ERROR_RULES:

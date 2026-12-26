@@ -10,7 +10,7 @@ import re
 from typing import Final
 import unicodedata
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 from rapidfuzz import fuzz
 
 from app.domain_contracts import (
@@ -320,8 +320,10 @@ def validate_receipt_structure(data: ReceiptData) -> ReceiptData:
 
     if msgs:
         data.needs_manual_review = True
-        existing = data.error_message or ""
-        data.error_message = f"{existing} | ".strip(" | ") + "; ".join(msgs)
+        joined = "; ".join(msgs)
+        data.error_message = (
+            f"{data.error_message} | {joined}" if data.error_message else joined
+        )
     return data
 
 
@@ -334,9 +336,13 @@ def optimize_receipt_image(file_bytes: bytes, mime_type: str) -> tuple[bytes, st
 
     Returns:
         Tuple of optimized bytes and effective MIME type string.
+
+    Raises:
+        ValueError: If image bytes are corrupted or exceed safe decompression limits.
     """
     try:
         with Image.open(io.BytesIO(file_bytes)) as raw_img:
+            orientation = raw_img.getexif().get(274, 1)
             img = ImageOps.exif_transpose(raw_img)
             dpi = img.info.get("dpi")
             max_px = 2000
@@ -344,6 +350,7 @@ def optimize_receipt_image(file_bytes: bytes, mime_type: str) -> tuple[bytes, st
                 (dpi and dpi[0] > 200)
                 or max(img.size) > max_px
                 or mime_type == "image/png"
+                or orientation != 1
             ):
                 img.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
                 if img.mode in ("RGBA", "LA") or (
@@ -361,6 +368,10 @@ def optimize_receipt_image(file_bytes: bytes, mime_type: str) -> tuple[bytes, st
                 proc.save(out, format="JPEG", dpi=(200, 200), quality=85)
                 return out.getvalue(), "image/jpeg"
             return file_bytes, mime_type
+    except (UnidentifiedImageError, Image.DecompressionBombError) as e:
+        raise ValueError(
+            f"画像ファイルの読み込みに失敗しました（破損またはサイズ上限超過）: {e!s}"
+        ) from e
     except Exception:
         return file_bytes, mime_type
 

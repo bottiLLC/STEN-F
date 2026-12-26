@@ -151,9 +151,13 @@ class FiscalYearService:
         """Resolve existing open succeeding fiscal year or create a new one."""
         next_start, next_end = compute_next_fiscal_year_dates(current_fy.end_date)
         all_fys = await self.master_service.get_fiscal_years()
-        next_period = (current_fy.period_number or 0) + 1
+        next_period = (
+            current_fy.period_number + 1
+            if current_fy.period_number is not None
+            else None
+        )
         next_fy = next((f for f in all_fys if f.start_date == next_start), None)
-        if next_fy is None and current_fy.period_number is not None:
+        if next_fy is None and next_period is not None:
             next_fy = next((f for f in all_fys if f.period_number == next_period), None)
 
         if next_fy:
@@ -180,9 +184,12 @@ class FiscalYearService:
                 )
             return next_fy
 
+        default_name = (
+            f"第{next_period}期" if next_period is not None else f"FY{next_start.year}"
+        )
         return await self.master_service.save_fiscal_year(
             FiscalYear(
-                name=next_fy_name or f"第{next_period}期",
+                name=next_fy_name or default_name,
                 start_date=next_start,
                 end_date=next_end,
                 status="OPEN",

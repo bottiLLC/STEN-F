@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.core_foundation import MAX_AMOUNT
+
 _DIGIT_13_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9]{13}$")
 
 
@@ -288,6 +290,14 @@ class Account(BaseModel):
 
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
+    @field_validator("code", "name", mode="before")
+    @classmethod
+    def _strip_required_fields(cls, v: object) -> object:
+        """Strip whitespace so whitespace-only account codes and names fail validation."""
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
 
 class Corporation(BaseModel):
     """Tenant legal entity profile for financial reporting."""
@@ -312,7 +322,7 @@ class Counterparty(BaseModel):
     """Vendor or customer entity for transaction indexing and T-number lookup."""
 
     id: int | None = None
-    name: str
+    name: str = Field(..., min_length=1)
     name_kana: str | None = None
     trade_name: str | None = None
     invoice_number: str | None = Field(None, pattern=r"^T[0-9]{13}$")
@@ -342,6 +352,14 @@ class Counterparty(BaseModel):
             Normalized registration number string or None.
         """
         return _normalize_invoice_number(v)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, v: object) -> object:
+        """Strip whitespace so whitespace-only counterparty names fail validation."""
+        if isinstance(v, str):
+            return v.strip()
+        return v
 
     @field_validator(
         "name_kana", "trade_name", "description_template", "tel", mode="before"
@@ -389,10 +407,18 @@ class Abstract(BaseModel):
 
     id: int | None = Field(None, description="ID")
     account_id: int = Field(..., description="紐づく勘定科目ID")
-    text: str = Field(..., description="摘要内容")
+    text: str = Field(..., min_length=1, description="摘要内容")
     account_name: str | None = None
 
     model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _strip_text(cls, v: object) -> object:
+        """Strip whitespace so whitespace-only abstract text fails validation."""
+        if isinstance(v, str):
+            return v.strip()
+        return v
 
 
 class TransactionLine(BaseModel):
@@ -400,8 +426,8 @@ class TransactionLine(BaseModel):
 
     id: int | None = None
     account_id: int
-    debit: int = Field(default=0, ge=0)
-    credit: int = Field(default=0, ge=0)
+    debit: int = Field(default=0, ge=0, le=MAX_AMOUNT)
+    credit: int = Field(default=0, ge=0, le=MAX_AMOUNT)
     account: Account | None = None
 
     model_config = ConfigDict(from_attributes=True, extra="forbid")
@@ -639,6 +665,7 @@ class ReceiptData(BaseModel):
     inferred_credit_account_id: str | None = None
     description: str | None = None
     is_dictionary_matched: bool = False
+    pdf_page_count: int = 1
 
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -657,6 +684,15 @@ class SystemSettings(BaseModel):
     backup_path: str | None = Field(None, description="Database backup directory path")
 
     model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    @field_validator("ai_api_key", mode="before")
+    @classmethod
+    def _normalize_api_key(cls, v: object) -> str | None:
+        """Normalize blank or whitespace-only API keys to None."""
+        if v is None:
+            return None
+        stripped = str(v).strip()
+        return stripped if stripped else None
 
 
 class TrialBalanceRow(BaseModel):
@@ -941,8 +977,8 @@ def resolve_open_fiscal_year(fys: list[FiscalYear]) -> FiscalYear | None:
 def is_red_slip_transaction(tx: Transaction) -> bool:
     """Return True when transaction is a reversing (red slip) journal entry."""
     return tx.reversed_transaction_id is not None or (
-        bool(tx.description) and tx.description.startswith("[取消:")
-    )
+        tx.description or ""
+    ).strip().startswith("[取消:")
 
 
 def _is_inverted_lines(orig: Transaction, rev: Transaction) -> bool:
@@ -968,14 +1004,11 @@ def identify_cancelled_transaction_ids(transactions: list[Transaction]) -> set[i
     )
 
     for tx in active_txs:
-        if (
-            tx.reversed_transaction_id is None
-            and tx.description
-            and tx.description.startswith("[取消:")
-        ):
+        tx_desc_stripped = (tx.description or "").strip()
+        if tx.reversed_transaction_id is None and tx_desc_stripped.startswith("[取消:"):
             target_desc = (
-                tx.description.split("]", 1)[-1].strip()
-                if "]" in tx.description
+                tx_desc_stripped.split("]", 1)[-1].strip()
+                if "]" in tx_desc_stripped
                 else ""
             )
             for cand in sorted_cands:

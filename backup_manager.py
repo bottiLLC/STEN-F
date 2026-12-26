@@ -8,6 +8,8 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+import threading
+import time
 from typing import Final
 import uuid
 import zipfile
@@ -15,6 +17,7 @@ import zipfile
 _ROOT: Final[Path] = Path(__file__).resolve().parent
 _CONFIG_FILE: Final[Path] = _ROOT / "data" / "backup_config.json"
 _DEFAULT_BACKUP_DIR: Final[Path] = _ROOT / "data" / "backups"
+_SQLITE_BACKUP_TIMEOUT_SEC: Final[float] = 10.0
 
 
 def get_backup_dir() -> Path:
@@ -27,10 +30,11 @@ def get_backup_dir() -> Path:
         try:
             with open(_CONFIG_FILE, encoding="utf-8") as f:
                 data = json.load(f)
+            if isinstance(data, dict):
                 custom_path = data.get("backup_dir")
-                if custom_path:
-                    return Path(custom_path).resolve()
-        except OSError, json.JSONDecodeError:
+                if isinstance(custom_path, str) and custom_path.strip():
+                    return Path(custom_path.strip()).resolve()
+        except OSError, json.JSONDecodeError, TypeError, ValueError:
             pass
 
     env_dir = os.getenv("BACKUP_DIR")
@@ -163,8 +167,10 @@ def run_backup(
         try:
             with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
                 for file_path in all_files:
-                    # Exclude backup config file, backup destination folder, and SQLite WAL/SHM sidecars
+                    # Exclude backup config file, .env, backup destination folder, and SQLite WAL/SHM sidecars
                     resolved_file = file_path.resolve()
+                    if file_path.name == ".env":
+                        continue
                     if resolved_file == resolved_config_file:
                         continue
                     if resolved_file.is_relative_to(resolved_backup_dir):
@@ -176,14 +182,46 @@ def run_backup(
                     if file_path.suffix.lower() in (".db", ".sqlite3"):
                         snap_path = snap_root / rel_path
                         snap_path.parent.mkdir(parents=True, exist_ok=True)
+                        timeout_sec = float(_SQLITE_BACKUP_TIMEOUT_SEC)
+                        deadline = time.monotonic() + timeout_sec
+
+                        def _check_deadline(
+                            _status: int, _remaining: int, _total: int
+                        ) -> None:
+                            if time.monotonic() > deadline:
+                                raise sqlite3.OperationalError(
+                                    f"backup timeout after {timeout_sec:.1f}s"
+                                )
+
                         try:
                             with (
                                 closing(
-                                    sqlite3.connect(str(file_path), timeout=10.0)
+                                    sqlite3.connect(str(file_path), timeout=timeout_sec)
                                 ) as src_conn,
                                 closing(sqlite3.connect(str(snap_path))) as dst_conn,
                             ):
-                                src_conn.backup(dst_conn)
+                                src_conn.execute(
+                                    "SELECT count(*) FROM sqlite_master"
+                                ).fetchone()
+
+                                def _interrupt_safely() -> None:
+                                    try:
+                                        src_conn.interrupt()
+                                    except sqlite3.Error:
+                                        pass
+
+                                timer = threading.Timer(timeout_sec, _interrupt_safely)
+                                timer.daemon = True
+                                timer.start()
+                                try:
+                                    src_conn.backup(
+                                        dst_conn,
+                                        pages=100,
+                                        progress=_check_deadline,
+                                        sleep=0.05,
+                                    )
+                                finally:
+                                    timer.cancel()
                             zipf.write(snap_path, rel_path)
                             archived_count += 1
                             continue

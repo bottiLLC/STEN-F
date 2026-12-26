@@ -11,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from app.core_foundation import (
+    MAX_AMOUNT,
     call_fiscal_year,
     call_journal,
     call_master,
@@ -154,12 +155,16 @@ def _render_fy_rollover_expander(open_fy: FiscalYear) -> None:
         with c_cur:
             st.markdown("**クローズ対象 (現行期)**")
             st.text(f"年度名称: {open_fy.name}")
-            st.text(f"期数: 第{open_fy.period_number}期")
+            st.text(
+                f"期数: {f'第{open_fy.period_number}期' if open_fy.period_number is not None else '未設定'}"
+            )
             st.text(f"期間: {open_fy.start_date} 〜 {open_fy.end_date}")
 
         with c_next:
             st.markdown("**次期パラメーター (自動算出)**")
-            st.text(f"期数: 第{next_period}期")
+            st.text(
+                f"期数: {f'第{next_period}期' if open_fy.period_number is not None else '未設定'}"
+            )
             st.text(f"期間: {next_start} 〜 {next_end}")
 
         with st.form("fy_rollover_form", border=True):
@@ -202,9 +207,14 @@ def render_fiscal_year_section(fys: list[FiscalYear]) -> None:
     st.subheader("会計年度一覧")
     open_fy = resolve_open_fiscal_year(fys)
     if open_fy:
+        period_label = (
+            f"第{open_fy.period_number}期: "
+            if open_fy.period_number is not None
+            else ""
+        )
         st.caption(
             f"現在のアクティブ期: **{open_fy.name}** "
-            f"(第{open_fy.period_number}期: {open_fy.start_date} 〜 {open_fy.end_date})"
+            f"({period_label}{open_fy.start_date} 〜 {open_fy.end_date})"
         )
 
     fy_rows = build_fiscal_year_rows(fys)
@@ -262,9 +272,11 @@ def render_opening_balance_section(
                 v = st.number_input(
                     f"{a.code}: {a.name}",
                     value=0,
+                    min_value=-MAX_AMOUNT,
+                    max_value=MAX_AMOUNT,
                     step=10000,
                     disabled=has_opening_entry,
-                    key=f"op_acc_{a.id}",
+                    key=f"op_acc_{open_fy.id}_{a.id}",
                 )
                 if a.id:
                     op_d[str(a.id)] = str(v)
@@ -274,9 +286,11 @@ def render_opening_balance_section(
                 v = st.number_input(
                     f"{a.code}: {a.name}",
                     value=0,
+                    min_value=-MAX_AMOUNT,
+                    max_value=MAX_AMOUNT,
                     step=10000,
                     disabled=has_opening_entry,
-                    key=f"op_acc_{a.id}",
+                    key=f"op_acc_{open_fy.id}_{a.id}",
                 )
                 if a.id:
                     op_c[str(a.id)] = str(v)
@@ -325,7 +339,8 @@ def render_system_section() -> None:
     with st.form("sys_form", border=True):
         api_key_input = st.text_input(
             "Gemini API キー",
-            value=sys_conf.ai_api_key or settings.GEMINI_API_KEY or "",
+            value=(sys_conf.ai_api_key or "").strip()
+            or (settings.GEMINI_API_KEY or "").strip(),
             type="password",
             help="Google AI Studio で発行された API キー",
         )

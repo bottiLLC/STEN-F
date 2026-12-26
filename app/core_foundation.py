@@ -6,12 +6,14 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, MutableMapping
 import concurrent.futures
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import logging
 from logging.handlers import RotatingFileHandler
 import math
+import os
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
@@ -35,7 +37,8 @@ T = TypeVar("T")
 S = TypeVar("S")
 
 # --- 1. Datum Plane (Configuration & Constants) ---
-APP_VERSION: Final[str] = "1.2.2"
+APP_VERSION: Final[str] = "1.2.3"
+MAX_AMOUNT: Final[int] = 999_999_999_999_999
 
 _TRANS_DICT: Final[dict[str, str | None]] = {
     "０": "0",
@@ -86,7 +89,7 @@ class Settings(BaseSettings):
     FONT_NAME: str = "HeiseiMin-W3"
 
     model_config = SettingsConfigDict(
-        env_file=(_PROJECT_ROOT / ".env", _PROJECT_ROOT / "data" / ".env"),
+        env_file=(_PROJECT_ROOT / "data" / ".env", _PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=True,
@@ -180,6 +183,8 @@ def parse_strict_amount(value: object, *, allow_negative: bool = False) -> int:
         val_str = str(value).strip().translate(_TRANS_MAP)
         if not val_str:
             return 0
+        if "e" in val_str or "E" in val_str:
+            raise ValueError(f"金額に指数表記は指定できません: {value!r}")
         try:
             dec = Decimal(val_str)
         except InvalidOperation as e:
@@ -192,6 +197,8 @@ def parse_strict_amount(value: object, *, allow_negative: bool = False) -> int:
     amount = int(dec)
     if not allow_negative and amount < 0:
         raise ValueError(f"金額に負数は指定できません: {amount}")
+    if abs(amount) > MAX_AMOUNT:
+        raise ValueError(f"金額が許容上限（±{MAX_AMOUNT:,}円）を超えています: {amount}")
     return amount
 
 
@@ -215,6 +222,63 @@ class WindowsSocketNoiseFilter(logging.Filter):
             if any(p.lower() in exc_msg for p in self._SUPPRESSED_PATTERNS):
                 return False
         return True
+
+
+_SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"AIza[0-9A-Za-z_\-]{20,}"), "[REDACTED]"),
+    (
+        re.compile(r"(?i)(authorization\s*:\s*bearer\s+|bearer\s+)[^\s\"',;}]+"),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(r"(?i)(x-goog-api-key\s*[:=]\s*)[^\s\"',;}]+"),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(r"(?i)([?&]key=)[^&\s\"']+"),
+        r"\1[REDACTED]",
+    ),
+)
+
+
+def is_debug_mode_enabled() -> bool:
+    """Return True only when STEN_F_DEBUG environment variable is explicitly truthy."""
+    return os.getenv("STEN_F_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def redact_secrets(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    """Mask API keys, bearer tokens, and header secrets inside logs or error text."""
+    if not text:
+        return text
+    masked = text
+    for pattern, repl in _SECRET_PATTERNS:
+        masked = pattern.sub(repl, masked)
+    env_key = (settings.GEMINI_API_KEY or "").strip()
+    for secret in (*extra_secrets, env_key):
+        clean = secret.strip()
+        if len(clean) >= 8 and clean in masked:
+            masked = masked.replace(clean, "[REDACTED]")
+    return masked
+
+
+def _redact_value(value: Any) -> Any:
+    """Recursively redact secrets from structured log event values."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: _redact_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(v) for v in value)
+    return value
+
+
+def _redact_log_event(
+    _logger: object, _method_name: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    """Structlog processor redacting API keys and auth tokens before emission."""
+    return {k: _redact_value(v) for k, v in event_dict.items()}
 
 
 def _configure_logging(log_dir: Path) -> structlog.stdlib.BoundLogger:
@@ -250,6 +314,7 @@ def _configure_logging(log_dir: Path) -> structlog.stdlib.BoundLogger:
         processors=[
             structlog.processors.TimeStamper(fmt="iso"),
             structlog.processors.add_log_level,
+            _redact_log_event,
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.stdlib.BoundLogger,

@@ -33,7 +33,7 @@ class _PdfPageContext:
     width: float
     height: float
     margin_x: float
-    period_number: int
+    period_title: str
     date_range: str
     font_name: str
 
@@ -97,23 +97,26 @@ def _draw_pdf_header(
 ) -> None:
     """Draw shared statutory header and divider line on an A4 PDF page."""
     c = ctx.canvas
-    c.setFont(ctx.font_name, 16)
-    c.drawCentredString(
-        ctx.width / 2, ctx.height - 25 * mm, f"第{ctx.period_number}期 決算報告書"
+    max_w = ctx.width - 2 * ctx.margin_x
+    title_text, title_size = _fit_label_to_width(
+        ctx.period_title, ctx.font_name, 16.0, max_w
     )
-    c.setFont(ctx.font_name, 12)
-    c.drawCentredString(ctx.width / 2, ctx.height - 32 * mm, subtitle)
+    c.setFont(ctx.font_name, title_size)
+    c.drawCentredString(ctx.width / 2, ctx.height - 22 * mm, title_text)
+    sub_text, sub_size = _fit_label_to_width(subtitle, ctx.font_name, 12.0, max_w)
+    c.setFont(ctx.font_name, sub_size)
+    c.drawCentredString(ctx.width / 2, ctx.height - 29 * mm, sub_text)
     if include_date_range and ctx.date_range:
         c.setFont(ctx.font_name, 9)
         c.drawRightString(
-            ctx.width - ctx.margin_x, ctx.height - 33 * mm, ctx.date_range
+            ctx.width - ctx.margin_x, ctx.height - 34.5 * mm, ctx.date_range
         )
     c.setLineWidth(0.5)
     c.line(
         ctx.margin_x,
-        ctx.height - 35 * mm,
+        ctx.height - 36.5 * mm,
         ctx.width - ctx.margin_x,
-        ctx.height - 35 * mm,
+        ctx.height - 36.5 * mm,
     )
 
 
@@ -123,21 +126,22 @@ def _draw_cover_page(
 ) -> None:
     """Render report cover page with period range and corporate signatory."""
     c = ctx.canvas
-    c.setFont(ctx.font_name, 24)
-    c.drawCentredString(
-        ctx.width / 2, ctx.height - 90 * mm, f"第{ctx.period_number}期 決算報告書"
+    max_w = ctx.width - 2 * ctx.margin_x
+    title_text, title_size = _fit_label_to_width(
+        ctx.period_title, ctx.font_name, 24.0, max_w
     )
+    c.setFont(ctx.font_name, title_size)
+    c.drawCentredString(ctx.width / 2, ctx.height - 90 * mm, title_text)
     c.setFont(ctx.font_name, 12)
     c.drawCentredString(ctx.width / 2, ctx.height - 105 * mm, ctx.date_range)
-    c.setFont(ctx.font_name, 16)
-    c.drawCentredString(ctx.width / 2, ctx.height - 150 * mm, corp.name)
+    corp_text, corp_size = _fit_label_to_width(corp.name, ctx.font_name, 16.0, max_w)
+    c.setFont(ctx.font_name, corp_size)
+    c.drawCentredString(ctx.width / 2, ctx.height - 150 * mm, corp_text)
     if corp.representative_title and corp.representative_name:
-        c.setFont(ctx.font_name, 12)
-        c.drawCentredString(
-            ctx.width / 2,
-            ctx.height - 160 * mm,
-            f"{corp.representative_title}  {corp.representative_name}",
-        )
+        rep_raw = f"{corp.representative_title}  {corp.representative_name}"
+        rep_text, rep_size = _fit_label_to_width(rep_raw, ctx.font_name, 12.0, max_w)
+        c.setFont(ctx.font_name, rep_size)
+        c.drawCentredString(ctx.width / 2, ctx.height - 160 * mm, rep_text)
     c.showPage()
 
 
@@ -321,9 +325,16 @@ def _draw_profit_and_loss_pages(
         y -= 5 * mm
         for r in active_rows:
             ensure_space(5.5 * mm)
+            val_str = f"{r.balance:,}"
+            val_w = pdfmetrics.stringWidth(val_str, ctx.font_name, 9.5)
+            max_label_w = (xv - 10 * mm) - (xl + 5 * mm) - val_w - 3 * mm
+            display_label, label_size = _fit_label_to_width(
+                r.account_name, ctx.font_name, 9.5, max_label_w
+            )
+            c.setFont(ctx.font_name, label_size)
+            c.drawString(xl + 5 * mm, y, display_label)
             c.setFont(ctx.font_name, 9.5)
-            c.drawString(xl + 5 * mm, y, r.account_name)
-            c.drawRightString(xv - 10 * mm, y, f"{r.balance:,}")
+            c.drawRightString(xv - 10 * mm, y, val_str)
             y -= 4.2 * mm
         ensure_space(7 * mm)
         c.setFont(ctx.font_name, 9.5)
@@ -406,9 +417,16 @@ def _draw_supporting_schedules_page(
             continue
         for r in active_rows:
             ensure_space(6 * mm)
+            val_str = f"{r.balance:,}"
+            val_w = pdfmetrics.stringWidth(val_str, ctx.font_name, 10)
+            max_label_w = (150 * mm) - (35 * mm) - val_w - 3 * mm
+            display_label, label_size = _fit_label_to_width(
+                r.account_name, ctx.font_name, 10.0, max_label_w
+            )
+            c.setFont(ctx.font_name, label_size)
+            c.drawString(35 * mm, y, display_label)
             c.setFont(ctx.font_name, 10)
-            c.drawString(35 * mm, y, r.account_name)
-            c.drawRightString(150 * mm, y, f"{r.balance:,}")
+            c.drawRightString(150 * mm, y, val_str)
             y -= 5 * mm
         ensure_space(12 * mm)
         y -= 2 * mm
@@ -434,14 +452,19 @@ def _draw_signature_page(
     c.setFont(ctx.font_name, 11)
     c.drawString(30 * mm, y - 10 * mm, "上記の通りご報告申し上げます。")
     c.drawString(30 * mm, y - 20 * mm, f"報告日：{rep_date.strftime('%Y年%m月%d日')}")
-    c.setFont(ctx.font_name, 12)
-    c.drawString(30 * mm, y - 30 * mm, corp.name)
+    max_sig_w = ctx.width - 30 * mm - ctx.margin_x
+    corp_text, corp_size = _fit_label_to_width(
+        corp.name, ctx.font_name, 12.0, max_sig_w
+    )
+    c.setFont(ctx.font_name, corp_size)
+    c.drawString(30 * mm, y - 30 * mm, corp_text)
     if corp.representative_title and corp.representative_name:
-        c.drawString(
-            30 * mm,
-            y - 38 * mm,
-            f"{corp.representative_title}  {corp.representative_name}",
+        rep_raw = f"{corp.representative_title}  {corp.representative_name}"
+        rep_text, rep_size = _fit_label_to_width(
+            rep_raw, ctx.font_name, 12.0, max_sig_w
         )
+        c.setFont(ctx.font_name, rep_size)
+        c.drawString(30 * mm, y - 38 * mm, rep_text)
     if include_audit_section:
         c.setFont(ctx.font_name, 11)
         c.drawString(
@@ -480,7 +503,11 @@ class PDFService:
         target_fy: FiscalYear = fy if fy is not None else rpt.fiscal_year
         rep_date: date = report_date if report_date is not None else date.today()
         aud_date: date = audit_date if audit_date is not None else rep_date
-        period_number = target_fy.period_number or 1
+        period_title = (
+            f"第{target_fy.period_number}期 決算報告書"
+            if target_fy.period_number is not None
+            else f"{target_fy.name} 決算報告書"
+        )
         drange = f"自 {target_fy.start_date.strftime('%Y年%m月%d日')}  至 {target_fy.end_date.strftime('%Y年%m月%d日')}"
 
         font_name = _register_reportlab_fonts()
@@ -494,7 +521,7 @@ class PDFService:
             width=w,
             height=h,
             margin_x=mx,
-            period_number=period_number,
+            period_title=period_title,
             date_range=drange,
             font_name=font_name,
         )
