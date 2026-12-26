@@ -29,7 +29,8 @@ cp .env.sample .env
 | 環境変数 | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | *(未設定 / OCR利用時必須)* | Google Gemini API キー（DB の `system_config.ai_api_key` が設定されている場合はそちらが優先） |
-| `GEMINI_DEFAULT_MODEL` | `gemini-3.5-flash-lite` | 証憑 AI OCR に使用する Gemini モデル識別子 |
+| `GEMINI_DEFAULT_MODEL` | `gemini-3.5-flash-lite` | 証憑 AI OCR（通常読取）に使用する Gemini モデル識別子 |
+| `GEMINI_HIGH_PRECISION_MODEL` | `gemini-helium` | 証憑 AI OCR（高精度読取）に使用する Gemini モデル識別子 |
 | `DATABASE_URL` | `sqlite+aiosqlite:///data/sten_f.db` | 非同期 SQLAlchemy SQLite 接続文字列 |
 | `BACKUP_DIR` | `data/backups` | 自動バックアップ ZIP の保存先ディレクトリ（`data/backup_config.json` 未設定時の既定） |
 | `STEN_F_DEBUG` | *(未設定 / `false`)* | `1` / `true` / `yes` / `on` のときのみサイドバーに診断パネル（`System Diagnostic`）を表示 |
