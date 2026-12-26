@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 import streamlit as st
 
-from app.core_foundation import DI, MAX_AMOUNT, call_journal, run_async
+from app.core_foundation import DI, MAX_AMOUNT, call_journal, run_async, settings
 from app.domain_contracts import TransactionLine
 from app.ui.design_system import render_balance_metrics
 from app.ui.journal_helpers import (
@@ -95,7 +95,11 @@ def _render_ocr_upload_step(form_ver: int) -> Any:
         )
 
     if run_fast or run_boost:
-        target_model = "gemini-3.5-flash-lite" if run_fast else "gemini-3.8-flash"
+        target_model = (
+            settings.GEMINI_DEFAULT_MODEL
+            if run_fast
+            else settings.GEMINI_HIGH_PRECISION_MODEL
+        )
         model_label = "通常読取" if run_fast else "高精度読取"
         file_ext = Path(file_name).suffix.lstrip(".").lower()
         file_format = uploaded_file.type or file_ext or ("pdf" if is_pdf else "png")

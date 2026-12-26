@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable
 import json
 from typing import Final
 
 import fitz
 from google import genai
-from google.genai import types
 from google.genai.errors import APIError
 import httpx
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
@@ -46,6 +46,26 @@ _RETRYABLE_ERROR_KEYWORDS: Final[tuple[str, ...]] = (
 )
 
 
+def _extract_api_error_code(exc: BaseException) -> int | None:
+    """Extract HTTP status code from legacy or Interactions Gemini SDK errors."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return code
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code
+    return None
+
+
+def _is_gemini_api_error(exc: BaseException) -> bool:
+    """Return True for legacy APIError or Interactions SDK HTTP API errors."""
+    if isinstance(exc, APIError):
+        return True
+    return type(exc).__module__.startswith("google.genai") and (
+        _extract_api_error_code(exc) is not None
+    )
+
+
 def _is_retryable_ocr_error(exc: BaseException) -> bool:
     """Return True only for transient network, timeout, rate-limit, or 5xx Gemini errors."""
     if isinstance(
@@ -60,8 +80,8 @@ def _is_retryable_ocr_error(exc: BaseException) -> bool:
         ),
     ):
         return True
-    if isinstance(exc, APIError):
-        code = getattr(exc, "code", None)
+    if _is_gemini_api_error(exc):
+        code = _extract_api_error_code(exc)
         if code in _RETRYABLE_STATUS_CODES:
             return True
         if code in (400, 401, 403, 404, 416, 499):
@@ -276,7 +296,7 @@ class GeminiOCRService:
         Args:
             file_bytes: Raw binary file payload.
             file_type: File extension or format type.
-            model_id: Gemini model identifier (e.g. gemini-3.5-flash-lite or gemini-3.8-flash).
+            model_id: Gemini model identifier (e.g. gemini-3.5-flash-lite or gemini-helium).
 
         Returns:
             Extracted, matched, and validated ReceiptData domain model.
@@ -306,7 +326,7 @@ class GeminiOCRService:
         try:
             with genai.Client(
                 api_key=api_key,
-                http_options=types.HttpOptions(timeout=60_000),
+                http_options={"timeout": 60_000},
             ) as client:
                 resp = await self._call_gemini_api(
                     client,
@@ -329,20 +349,21 @@ class GeminiOCRService:
             receipt.pdf_page_count = page_count
             return validate_receipt_structure(receipt)
 
-        except APIError as e:
-            safe_err = redact_secrets(str(e), extra_secrets=(api_key,))
-            self.log.error(
-                "gemini_api_error", error=safe_err, code=getattr(e, "code", None)
-            )
-            raise ValueError(
-                self._format_api_error_message(
-                    e, model_id=model_id, extra_secrets=(api_key,)
-                )
-            ) from e
         except ValueError:
             raise
         except Exception as e:
             safe_err = redact_secrets(str(e), extra_secrets=(api_key,))
+            if _is_gemini_api_error(e):
+                self.log.error(
+                    "gemini_api_error",
+                    error=safe_err,
+                    code=_extract_api_error_code(e),
+                )
+                raise ValueError(
+                    self._format_api_error_message(
+                        e, model_id=model_id, extra_secrets=(api_key,)
+                    )
+                ) from e
             self.log.exception("ocr_unexpected_failure", error=safe_err)
             raise ValueError(
                 f"AI証憑解析処理中に予期せぬエラーが発生しました: {safe_err}"
@@ -362,50 +383,66 @@ class GeminiOCRService:
         mime_type: str,
         model_id: str = "gemini-3.5-flash-lite",
     ) -> str:
-        """Call Gemini multimodal API under retry clamping."""
-        contents: list[types.ContentUnionDict] = [
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-            types.Part.from_text(text=sys_instruct),
-        ]
-        config = types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=ReceiptRawExtractionSchema,
-            temperature=0.0,
-        )
-        response = await asyncio.to_thread(
-            lambda: client.models.generate_content(
+        """Call Gemini Interactions API under retry clamping."""
+        encoded_image = base64.b64encode(image_bytes).decode("ascii")
+        interaction = await asyncio.to_thread(
+            lambda: client.interactions.create(
                 model=model_id,
-                contents=contents,
-                config=config,
+                system_instruction=sys_instruct,
+                input=[
+                    {
+                        "type": "image",
+                        "mime_type": mime_type,
+                        "data": encoded_image,
+                    },
+                    {
+                        "type": "text",
+                        "text": "Extract the structured receipt fields from this image.",
+                    },
+                ],
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": ReceiptRawExtractionSchema.model_json_schema(),
+                },
+                store=False,
             )
         )
-        result = response.text or ""
+        result = getattr(interaction, "output_text", None) or ""
         if not result:
-            if hasattr(response, "candidates") and response.candidates:
-                fr = getattr(response.candidates[0], "finish_reason", None)
-                fr_str = str(fr).upper() if fr else ""
-                if "SAFETY" in fr_str:
-                    raise ValueError(
-                        "**コンテンツ安全フィルターにより生成がブロックされました**\n\n画像内容をご確認の上、鮮明な別の画像でお試しください。"
-                    )
-                if "RECITATION" in fr_str:
-                    raise ValueError(
-                        "**著作権・引用制限（Recitation）により生成がブロックされました**"
-                    )
-                if fr:
-                    raise ValueError(f"**AIモデルの出力が中断されました (理由: {fr})**")
+            status = str(getattr(interaction, "status", "") or "").upper()
+            errors = getattr(interaction, "errors", None)
+            error = getattr(interaction, "error", None)
+            detail = (
+                ", ".join(str(err) for err in errors)
+                if errors
+                else (str(error) if error else "")
+            )
+            reason_upper = f"{status} {detail}".upper()
+            if "SAFETY" in reason_upper:
+                raise ValueError(
+                    "**コンテンツ安全フィルターにより生成がブロックされました**\n\n画像内容をご確認の上、鮮明な別の画像でお試しください。"
+                )
+            if "RECITATION" in reason_upper:
+                raise ValueError(
+                    "**著作権・引用制限（Recitation）により生成がブロックされました**"
+                )
+            if detail or (status and status != "COMPLETED"):
+                raise ValueError(
+                    f"**AIモデルの出力が中断されました (理由: {detail or status})**"
+                )
             raise ValueError("Gemini APIから空の応答が返されました。")
-        return result
+        return str(result)
 
     def _format_api_error_message(
         self,
-        e: APIError,
+        e: BaseException,
         model_id: str | None = None,
         *,
         extra_secrets: tuple[str, ...] = (),
     ) -> str:
         """Transform low-level Gemini API exception into user-friendly error string."""
-        code = getattr(e, "code", None)
+        code = _extract_api_error_code(e)
         raw_msg = redact_secrets(
             getattr(e, "message", None) or str(e),
             extra_secrets=extra_secrets,

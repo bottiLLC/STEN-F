@@ -83,6 +83,7 @@ class Settings(BaseSettings):
         ),
     )
     GEMINI_DEFAULT_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_HIGH_PRECISION_MODEL: str = "gemini-helium"
 
     WINDOWS_FONT_PATH: Path = Path("C:/Windows/Fonts/msgothic.ttc")
     FONT_PATH: Path | None = None

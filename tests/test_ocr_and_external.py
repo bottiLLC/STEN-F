@@ -126,9 +126,13 @@ async def test_ocr_service_extraction_with_mock(
     dummy_img = _create_dummy_image()
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = '{"raw_company_name": "㈱テストストア", "date": "2026-05-10", "total_amount": 4800, "invoice_number": "T1234567890123"}'
-    mock_generate = mocker.patch(
-        "google.genai.models.Models.generate_content", return_value=mock_resp
+    mock_resp.output_text = '{"raw_company_name": "㈱テストストア", "date": "2026-05-10", "total_amount": 4800, "invoice_number": "T1234567890123"}'
+    mock_resp.status = "completed"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mock_create = mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
     )
 
     async with container.master_service_scope() as ms:
@@ -140,7 +144,7 @@ async def test_ocr_service_extraction_with_mock(
     receipt = await service.extract_receipt_data(dummy_img, "png")
 
     # Assert - Single shot execution
-    assert mock_generate.call_count == 1
+    assert mock_create.call_count == 1
     assert receipt.transaction_date == "2026-05-10"
     assert receipt.total_amount_incl_tax == 4800
     assert receipt.invoice_registration_number == "T1234567890123"
@@ -150,15 +154,24 @@ async def test_ocr_service_extraction_with_mock(
 async def test_ocr_service_dual_model_invocation(
     container: Container, mocker: MockerFixture
 ) -> None:
-    """Verify that both gemini-3.5-flash-lite and gemini-3.8-flash can be invoked."""
+    """Verify that both gemini-3.5-flash-lite and gemini-helium can be invoked via Interactions API."""
+    from app.core_foundation import settings
+
+    assert settings.GEMINI_DEFAULT_MODEL == "gemini-3.5-flash-lite"
+    assert settings.GEMINI_HIGH_PRECISION_MODEL == "gemini-helium"
+
     # Arrange
     service = GeminiOCRService()
     dummy_img = _create_dummy_image()
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = '{"raw_company_name": "モデルテスト商店", "date": "2026-07-20", "total_amount": 12000, "invoice_number": null}'
-    mock_generate = mocker.patch(
-        "google.genai.models.Models.generate_content", return_value=mock_resp
+    mock_resp.output_text = '{"raw_company_name": "モデルテスト商店", "date": "2026-07-20", "total_amount": 12000, "invoice_number": null}'
+    mock_resp.status = "completed"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mock_create = mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
     )
 
     async with container.master_service_scope() as ms:
@@ -171,14 +184,24 @@ async def test_ocr_service_dual_model_invocation(
         dummy_img, "png", model_id="gemini-3.5-flash-lite"
     )
     assert receipt_fast.total_amount_incl_tax == 12000
-    assert mock_generate.call_args_list[0].kwargs["model"] == "gemini-3.5-flash-lite"
+    fast_kwargs = mock_create.call_args_list[0].kwargs
+    assert fast_kwargs["model"] == "gemini-3.5-flash-lite"
+    assert fast_kwargs["store"] is False
+    assert fast_kwargs["system_instruction"]
+    assert fast_kwargs["response_format"]["type"] == "text"
+    assert fast_kwargs["response_format"]["mime_type"] == "application/json"
+    assert "schema" in fast_kwargs["response_format"]
+    assert "temperature" not in fast_kwargs
 
-    # Act 2: Boost model
+    # Act 2: High-precision model
     receipt_boost = await service.extract_receipt_data(
-        dummy_img, "png", model_id="gemini-3.8-flash"
+        dummy_img, "png", model_id="gemini-helium"
     )
     assert receipt_boost.total_amount_incl_tax == 12000
-    assert mock_generate.call_args_list[1].kwargs["model"] == "gemini-3.8-flash"
+    boost_kwargs = mock_create.call_args_list[1].kwargs
+    assert boost_kwargs["model"] == "gemini-helium"
+    assert boost_kwargs["store"] is False
+    assert "temperature" not in boost_kwargs
 
 
 @pytest.mark.asyncio
@@ -191,9 +214,13 @@ async def test_ocr_service_extraction_parses_markdown_fenced_json(
     dummy_img = _create_dummy_image()
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = '```json\n{"raw_company_name": "マークダウン商店", "date": "2026-06-01", "total_amount": 3300}\n```'
-    mock_generate = mocker.patch(
-        "google.genai.models.Models.generate_content", return_value=mock_resp
+    mock_resp.output_text = '```json\n{"raw_company_name": "マークダウン商店", "date": "2026-06-01", "total_amount": 3300}\n```'
+    mock_resp.status = "completed"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mock_create = mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
     )
 
     async with container.master_service_scope() as ms:
@@ -205,7 +232,7 @@ async def test_ocr_service_extraction_parses_markdown_fenced_json(
     receipt = await service.extract_receipt_data(dummy_img, "png")
 
     # Assert
-    assert mock_generate.call_count == 1
+    assert mock_create.call_count == 1
     assert receipt.merchant_name == "マークダウン商店"
     assert receipt.total_amount_incl_tax == 3300
     assert receipt.transaction_date == "2026-06-01"
@@ -712,13 +739,15 @@ async def test_ocr_service_handles_safety_blocked_response_raises_value_error(
     service = GeminiOCRService()
     dummy_img = _create_dummy_image()
 
-    mock_candidate = mocker.MagicMock()
-    mock_candidate.finish_reason = "SAFETY"
-
     mock_resp = mocker.MagicMock()
-    mock_resp.text = ""
-    mock_resp.candidates = [mock_candidate]
-    mocker.patch("google.genai.models.Models.generate_content", return_value=mock_resp)
+    mock_resp.output_text = ""
+    mock_resp.status = "failed"
+    mock_resp.errors = ["SAFETY"]
+    mock_resp.error = None
+    mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
+    )
 
     async with container.master_service_scope() as ms:
         settings_obj = await ms.get_system_settings()
@@ -742,8 +771,14 @@ async def test_ocr_service_extraction_with_registered_counterparty_sets_dictiona
     dummy_img = _create_dummy_image()
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = '{"raw_company_name": "登録済み珈琲店", "date": "2026-05-15", "total_amount": 650, "invoice_number": "T1234567890123"}'
-    mocker.patch("google.genai.models.Models.generate_content", return_value=mock_resp)
+    mock_resp.output_text = '{"raw_company_name": "登録済み珈琲店", "date": "2026-05-15", "total_amount": 650, "invoice_number": "T1234567890123"}'
+    mock_resp.status = "completed"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
+    )
 
     async with container.master_service_scope() as ms:
         settings_obj = await ms.get_system_settings()
@@ -766,17 +801,20 @@ async def test_ocr_service_extraction_with_registered_counterparty_sets_dictiona
 async def test_ocr_service_extraction_with_recitation_blocked_raises_value_error(
     container: Container, mocker: MockerFixture
 ) -> None:
-    """Verify GeminiOCRService raises ValueError when finish_reason indicates RECITATION."""
+    """Verify GeminiOCRService raises ValueError when interaction errors indicate RECITATION."""
     # Arrange
     service = GeminiOCRService()
     dummy_img = _create_dummy_image()
 
-    mock_candidate = mocker.MagicMock()
-    mock_candidate.finish_reason = "RECITATION"
     mock_resp = mocker.MagicMock()
-    mock_resp.text = ""
-    mock_resp.candidates = [mock_candidate]
-    mocker.patch("google.genai.models.Models.generate_content", return_value=mock_resp)
+    mock_resp.output_text = ""
+    mock_resp.status = "failed"
+    mock_resp.errors = ["RECITATION"]
+    mock_resp.error = None
+    mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
+    )
 
     async with container.master_service_scope() as ms:
         settings_obj = await ms.get_system_settings()
@@ -794,17 +832,20 @@ async def test_ocr_service_extraction_with_recitation_blocked_raises_value_error
 async def test_ocr_service_extraction_with_other_finish_reason_raises_value_error(
     container: Container, mocker: MockerFixture
 ) -> None:
-    """Verify GeminiOCRService raises ValueError when finish_reason indicates interruption."""
+    """Verify GeminiOCRService raises ValueError when interaction status indicates interruption."""
     # Arrange
     service = GeminiOCRService()
     dummy_img = _create_dummy_image()
 
-    mock_candidate = mocker.MagicMock()
-    mock_candidate.finish_reason = "MAX_TOKENS"
     mock_resp = mocker.MagicMock()
-    mock_resp.text = ""
-    mock_resp.candidates = [mock_candidate]
-    mocker.patch("google.genai.models.Models.generate_content", return_value=mock_resp)
+    mock_resp.output_text = ""
+    mock_resp.status = "incomplete"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
+    )
 
     async with container.master_service_scope() as ms:
         settings_obj = await ms.get_system_settings()
@@ -820,15 +861,20 @@ async def test_ocr_service_extraction_with_other_finish_reason_raises_value_erro
 async def test_ocr_service_extraction_with_empty_response_text_raises_value_error(
     container: Container, mocker: MockerFixture
 ) -> None:
-    """Verify GeminiOCRService raises ValueError when response has no text and no candidate finish reasons."""
+    """Verify GeminiOCRService raises ValueError when response has no text and completed status."""
     # Arrange
     service = GeminiOCRService()
     dummy_img = _create_dummy_image()
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = ""
-    mock_resp.candidates = []
-    mocker.patch("google.genai.models.Models.generate_content", return_value=mock_resp)
+    mock_resp.output_text = ""
+    mock_resp.status = "completed"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
+    )
 
     async with container.master_service_scope() as ms:
         settings_obj = await ms.get_system_settings()
@@ -899,12 +945,16 @@ async def test_ocr_service_extraction_with_valid_pdf_renders_and_parses(
     pdf_bytes = doc.tobytes()
 
     mock_resp = mocker.MagicMock()
-    mock_resp.text = (
+    mock_resp.output_text = (
         '{"raw_company_name": "㈱PDFストア", "date": "2026-06-15", '
         '"total_amount": 9900, "invoice_number": "T9999999999999"}'
     )
-    mock_generate = mocker.patch(
-        "google.genai.models.Models.generate_content", return_value=mock_resp
+    mock_resp.status = "completed"
+    mock_resp.errors = None
+    mock_resp.error = None
+    mock_create = mocker.patch(
+        "google.genai._gaos.google_genai.GeminiNextGenInteractions.create",
+        return_value=mock_resp,
     )
 
     async with container.master_service_scope() as ms:
@@ -916,7 +966,7 @@ async def test_ocr_service_extraction_with_valid_pdf_renders_and_parses(
     receipt = await service.extract_receipt_data(pdf_bytes, "application/pdf")
 
     # Assert
-    assert mock_generate.call_count == 1
+    assert mock_create.call_count == 1
     assert receipt.transaction_date == "2026-06-15"
     assert receipt.total_amount_incl_tax == 9900
     assert receipt.invoice_registration_number == "T9999999999999"
@@ -1156,6 +1206,23 @@ def test_ocr_retry_filter_invoice_normalization_and_rgba_png() -> None:
     assert _is_retryable_ocr_error(APIError(404, {"message": "NOT_FOUND"})) is False
     assert _is_retryable_ocr_error(APIError(429, {"message": "RATE_LIMIT"})) is True
     assert _is_retryable_ocr_error(TimeoutError("timed out")) is True
+
+    class _InteractionsStatusError(Exception):
+        __module__ = "google.genai._gaos.errors"
+
+        def __init__(self, status_code: int, message: str) -> None:
+            super().__init__(message)
+            self.status_code = status_code
+
+    assert _is_retryable_ocr_error(_InteractionsStatusError(429, "RATE_LIMIT")) is True
+    assert _is_retryable_ocr_error(_InteractionsStatusError(404, "NOT_FOUND")) is False
+    svc = GeminiOCRService()
+    formatted_404 = svc._format_api_error_message(
+        _InteractionsStatusError(404, "NOT_FOUND"),
+        model_id="gemini-helium",
+    )
+    assert "gemini-helium" in formatted_404
+    assert "404" in formatted_404
 
     # 14-digit invoice must fail validation instead of silently truncating to 13 digits
     bad_inv = validate_receipt_structure(
