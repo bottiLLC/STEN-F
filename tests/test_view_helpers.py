@@ -618,3 +618,112 @@ def test_build_counterparty_commit_plan_rejects_missing_company_name() -> None:
     )
     assert plan_edit.to_save == []
     assert any("会社名を入力してください" in e for e in plan_edit.errors)
+
+
+def test_render_voucher_lines_editor_number_columns_default_zero_optional(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify amount columns default to 0 and are not required so dynamic rows aren't dropped."""
+    import streamlit as st
+    from app.ui.journal_entry_section import _render_voucher_lines_editor
+
+    captured: dict[str, object] = {}
+
+    def fake_data_editor(data: pd.DataFrame, **kwargs: object) -> pd.DataFrame:
+        captured["column_config"] = kwargs.get("column_config")
+        return data
+
+    monkeypatch.setattr(st, "markdown", lambda *a, **kw: None)
+    monkeypatch.setattr(st, "warning", lambda *a, **kw: None)
+    monkeypatch.setattr(st, "data_editor", fake_data_editor)
+    monkeypatch.setattr(
+        "app.ui.journal_entry_section.render_balance_metrics",
+        lambda *a, **kw: None,
+    )
+
+    _render_voucher_lines_editor(
+        0,
+        0,
+        None,
+        ["1110: 現金", "5110: 旅費交通費"],
+        {"1110: 現金": 1, "5110: 旅費交通費": 2},
+        {1: "1110: 現金", 2: "5110: 旅費交通費"},
+    )
+
+    col_cfg = captured["column_config"]
+    assert isinstance(col_cfg, dict)
+    for col_name in ("debit_amount", "credit_amount"):
+        cfg = col_cfg[col_name]
+        assert cfg["type_config"]["type"] == "number"
+        assert cfg["default"] == 0
+        assert cfg["required"] is False
+
+
+def test_render_ocr_upload_step_bumps_prefill_on_clear_and_replace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify clearing/replacing OCR evidence rotates Step 2 keys without breaking manual entry."""
+    from types import SimpleNamespace
+    import streamlit as st
+    from app.ui.journal_entry_section import _render_ocr_upload_step
+
+    class _NoopCtx:
+        def __enter__(self) -> _NoopCtx:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    uploaded_holder: dict[str, object] = {"file": None}
+    monkeypatch.setattr(st, "subheader", lambda *a, **kw: None)
+    monkeypatch.setattr(st, "info", lambda *a, **kw: None)
+    monkeypatch.setattr(st, "image", lambda *a, **kw: None)
+    monkeypatch.setattr(st, "container", lambda *a, **kw: _NoopCtx())
+    monkeypatch.setattr(st, "button", lambda *a, **kw: False)
+    monkeypatch.setattr(st, "file_uploader", lambda *a, **kw: uploaded_holder["file"])
+
+    # Case 1: Manual entry without prior OCR does NOT bump voucher_prefill_version
+    state_manual: dict[str, object] = {
+        "ocr_result": None,
+        "ocr_bytes": None,
+        "ocr_filename": None,
+        "voucher_prefill_version": 0,
+    }
+    monkeypatch.setattr(st, "session_state", state_manual)
+    assert _render_ocr_upload_step(0) is None
+    assert state_manual["voucher_prefill_version"] == 0
+
+    # Case 2: Clearing OCR-processed upload resets OCR state AND bumps voucher_prefill_version
+    state_cleared: dict[str, object] = {
+        "ocr_result": object(),
+        "ocr_bytes": b"receipt-a",
+        "ocr_filename": "receipt_a.pdf",
+        "voucher_prefill_version": 1,
+    }
+    monkeypatch.setattr(st, "session_state", state_cleared)
+    uploaded_holder["file"] = None
+    assert _render_ocr_upload_step(0) is None
+    assert state_cleared["ocr_result"] is None
+    assert state_cleared["ocr_bytes"] is None
+    assert state_cleared["ocr_filename"] is None
+    assert state_cleared["voucher_prefill_version"] == 2
+
+    # Case 3: Replacing OCR-processed upload with a different file resets state AND bumps version
+    state_replaced: dict[str, object] = {
+        "ocr_result": object(),
+        "ocr_bytes": b"receipt-a",
+        "ocr_filename": "receipt_a.pdf",
+        "voucher_prefill_version": 2,
+    }
+    monkeypatch.setattr(st, "session_state", state_replaced)
+    uploaded_holder["file"] = SimpleNamespace(
+        name="receipt_b.pdf",
+        type="application/pdf",
+        getvalue=lambda: b"receipt-b",
+    )
+    result = _render_ocr_upload_step(0)
+    assert result is uploaded_holder["file"]
+    assert state_replaced["ocr_result"] is None
+    assert state_replaced["ocr_bytes"] is None
+    assert state_replaced["ocr_filename"] is None
+    assert state_replaced["voucher_prefill_version"] == 3

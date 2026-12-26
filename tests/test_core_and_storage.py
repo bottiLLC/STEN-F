@@ -133,7 +133,12 @@ def test_local_file_service_default_path_and_resolve_evidence_path(
     resolved_fallback = svc.resolve_evidence_path(relocated_path_str)
     assert resolved_fallback == sample_file
 
-    # Act & Assert 4: Non-existent file returns None
+    # Act & Assert 4: Windows-formatted path fallback (POSIX migration safety)
+    windows_path_str = rf"Z:\OldMachine\STEN-F\data\storage\{sample_file.name}"
+    assert svc.resolve_evidence_path(windows_path_str) == sample_file
+    assert svc.resolve_evidence_path(r"..\secret.env") is None
+
+    # Act & Assert 5: Non-existent file returns None
     assert svc.resolve_evidence_path("non_existent_file.pdf") is None
 
 

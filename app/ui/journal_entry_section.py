@@ -31,6 +31,17 @@ from app.ui.journal_helpers import (
 )
 
 
+def _reset_ocr_state(*, bump_prefill: bool) -> None:
+    """Clear cached OCR state and optionally rotate Step 2 widget keys."""
+    st.session_state["ocr_result"] = None
+    st.session_state["ocr_bytes"] = None
+    st.session_state["ocr_filename"] = None
+    if bump_prefill:
+        st.session_state["voucher_prefill_version"] = (
+            int(st.session_state.get("voucher_prefill_version", 0)) + 1
+        )
+
+
 def _render_ocr_upload_step(form_ver: int) -> Any:
     """Render evidence upload control and Gemini AI OCR triggers."""
     st.subheader("Step 1: 証憑のアップロード ＆ AI自動読取")
@@ -40,21 +51,21 @@ def _render_ocr_upload_step(form_ver: int) -> Any:
         key=f"journal_file_uploader_{form_ver}",
     )
     if uploaded_file is None:
-        st.session_state["ocr_result"] = None
-        st.session_state["ocr_bytes"] = None
-        st.session_state["ocr_filename"] = None
+        had_ocr_state = any(
+            st.session_state.get(k) is not None
+            for k in ("ocr_result", "ocr_bytes", "ocr_filename")
+        )
+        _reset_ocr_state(bump_prefill=had_ocr_state)
         return None
 
     file_bytes = uploaded_file.getvalue()
     file_name = uploaded_file.name
     prev_filename = st.session_state.get("ocr_filename")
     prev_bytes = st.session_state.get("ocr_bytes")
-    if prev_filename is not None and (
+    if (prev_filename is not None or prev_bytes is not None) and (
         file_name != prev_filename or file_bytes != prev_bytes
     ):
-        st.session_state["ocr_result"] = None
-        st.session_state["ocr_bytes"] = None
-        st.session_state["ocr_filename"] = None
+        _reset_ocr_state(bump_prefill=True)
     is_pdf = file_name.lower().endswith(".pdf")
 
     if is_pdf:
@@ -214,13 +225,23 @@ def _render_voucher_lines_editor(
             "借方科目", options=account_labels
         ),
         "debit_amount": st.column_config.NumberColumn(
-            "借方金額 (¥)", min_value=0, step=1000, format="%d", required=True
+            "借方金額 (¥)",
+            min_value=0,
+            step=1000,
+            format="%d",
+            default=0,
+            required=False,
         ),
         "credit_account": st.column_config.SelectboxColumn(
             "貸方科目", options=account_labels
         ),
         "credit_amount": st.column_config.NumberColumn(
-            "貸方金額 (¥)", min_value=0, step=1000, format="%d", required=True
+            "貸方金額 (¥)",
+            min_value=0,
+            step=1000,
+            format="%d",
+            default=0,
+            required=False,
         ),
     }
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date
 import hashlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import uuid
 
 import aiofiles
@@ -69,9 +69,10 @@ class LocalFileService:
         except OSError:
             pass
 
-        if candidate.name not in ("", ".", ".."):
+        fallback_name = PureWindowsPath(path_str).name
+        if fallback_name not in ("", ".", ".."):
             try:
-                fallback = (self.storage_dir / candidate.name).resolve()
+                fallback = (self.storage_dir / fallback_name).resolve()
                 if fallback.is_relative_to(storage_root) and fallback.is_file():
                     return fallback
             except OSError:
